@@ -51,8 +51,9 @@ export async function startWorld() {
     },
   };
 
-  async function phone({ old = false, offline = false } = {}) {
-    const context = await browser.createBrowserContext();
+  // tabOf: a second tab of that phone (same localStorage). sdk:false: the Firebase scripts do not load.
+  async function phone({ old = false, offline = false, tabOf = null, sdk = true } = {}) {
+    const context = tabOf ? tabOf.page.browserContext() : await browser.createBrowserContext();
     const page = await context.newPage();
     const self = { page, online: !offline, errors: [], requests: [] };
     page.on('pageerror', e => self.errors.push(e.message));
@@ -65,13 +66,13 @@ export async function startWorld() {
     await page.exposeFunction('__version', versionOf);
     await page.exposeFunction('__read', id => docs.get(id) ?? null);
     await page.exposeFunction('__online', () => self.online);
-    await page.evaluateOnNewDocument(() => {
+    await page.evaluateOnNewDocument(sdk => {
       if (!location.host) return;
       const now = Date.now.bind(Date);
       Date.now = () => now() + Number(localStorage.__clockShift || 0);
       const append = Node.prototype.appendChild;
       Node.prototype.appendChild = function (n) {
-        if (n.tagName === 'SCRIPT' && n.src.startsWith('https://www.gstatic.com/firebasejs/')) { setTimeout(() => n.onload(), 0); return n; }
+        if (n.tagName === 'SCRIPT' && n.src.startsWith('https://www.gstatic.com/firebasejs/')) { setTimeout(() => sdk ? n.onload() : n.onerror(), 0); return n; }
         return append.call(this, n);
       };
       const listeners = [], queue = [];
@@ -102,7 +103,7 @@ export async function startWorld() {
       const firestore = () => ({ collection: () => ({ doc }), runTransaction });
       firestore.FieldValue = { arrayUnion: (...x) => ({ __arrayUnion: x }) };
       window.firebase = { initializeApp() {}, auth: () => ({ signInAnonymously: async () => {} }), firestore };
-    });
+    }, sdk);
     self.emit = id => { if (self.online) page.evaluate(id => window.__emit && window.__emit(id), id).catch(() => {}); };
     phones.add(self);
 
@@ -126,9 +127,12 @@ export async function startWorld() {
       typeOver: async text => { await page.keyboard.down('Meta'); await page.keyboard.press('a', { commands: ['SelectAll'] }); await page.keyboard.up('Meta'); await page.keyboard.type(text); },
       setPrice: async (name, text) => { await self.tapIn(name, '[data-price]'); await self.typeOver(text); await page.keyboard.press('Enter'); await self.settle(30); },
       cfg: name => page.evaluateHandle(n => [...document.querySelectorAll('.cfg-row')].find(r => r.querySelector('.cfg-name').value === n), name).then(h => h.asElement()),
+      rename: async (name, text) => { await page.evaluate(() => document.querySelector('#openCfg').click()); await (await (await self.cfg(name)).$('.cfg-name')).click(); await self.typeOver(text); await page.keyboard.press('Enter'); await self.back(); },
+      create: async (name, price) => { await page.click('#search'); await page.keyboard.type(name); await page.click('.create .pricemini input'); await page.keyboard.type(price); await page.keyboard.press('Enter');
+        await page.evaluate(() => { document.activeElement.blur(); document.body.click(); }); },   // closes the search results
       openPrices: async () => { await page.evaluate(() => document.querySelector('#openLog').click()); },
       back: () => page.evaluate(() => [...document.querySelectorAll('.cfg-close')].at(-1).click()),
-      close: () => { phones.delete(self); return context.close(); },
+      close: () => { phones.delete(self); return tabOf ? page.close().catch(() => {}) : context.close(); },
     });
     return self;
   }

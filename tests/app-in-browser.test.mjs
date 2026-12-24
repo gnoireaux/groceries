@@ -222,6 +222,22 @@ describe('sync between two devices (fake Firestore)', () => {
     await a.reload(); await a.settle(300); await a.afterPush();   // same names are merged at start
     for (const p of [a, b]) assert.deepEqual((await p.state()).catalog.filter(c => c.n === 'lait').map(c => c.p), [1.29]);
   });
+  test('renamed offline, then a new article under the freed name: two articles, two prices', async () => {
+    const [a, b] = await pair();
+    a.goOffline(); await a.reload();
+    await a.rename('riz', 'riz rond'); await a.create('riz', '2,2');
+    await a.goOnline(); await a.afterPush(); await a.afterPush();
+    for (const p of [a, b]) assert.deepEqual([await p.price('riz rond'), await p.price('riz')], [4.99, 2.2]);
+  });
+  test('a second tab that never synced saves its older catalogue: nothing is deleted anywhere', async () => {
+    const [mac, b] = await pair();
+    const tab = await phone({ tabOf: mac, sdk: false });
+    await b.create('Kéfir', '3'); await b.rename('riz', 'riz rond'); await b.afterPush();
+    assert.equal(await mac.price('Kéfir'), 3);
+    await tab.chip('lait');
+    await mac.reload(); await mac.settle(300); await mac.afterPush();
+    for (const p of [mac, b]) assert.deepEqual([await p.price('Kéfir'), await p.price('riz rond')], [3, 4.99]);
+  });
   test('starting without network never sends this device\'s catalogue as if the store were empty', async () => {
     const [a, b] = await pair();
     b.goOffline(); await b.reload();
@@ -273,6 +289,58 @@ describe('with a device still on the version without a log', () => {
       assert.equal(await p.price('lait'), value); assert.equal(await old.price('lait'), value);
     }
     assert.deepEqual((await p.log()).map(e => [e.old, e.new]), [[1.29, 1.5], [1.5, 1.8], [1.8, 1.9]]);
+  });
+  test('it was offline and sends its old catalogue: articles, names and prices made meanwhile stay', async () => {
+    const p = await phone(); await p.settle(300); await p.chip('pommes'); await p.afterPush();
+    const old = await phone({ old: true }); await old.settle(300); await old.chip('lait'); await old.afterPush();
+    old.goOffline();
+    await p.create('Kéfir', '3'); await p.rename('riz', 'riz rond'); await p.setPrice('pommes', '5'); await p.afterPush();
+    await old.setPrice('lait', '1,5'); await old.afterPush();
+    await old.goOnline(); await p.afterPush(); await p.afterPush();
+    for (const x of [p, old]) assert.deepEqual([await x.price('Kéfir'), await x.price('riz rond'), await x.price('pommes'), await x.price('lait')], [3, 4.99, 5, 1.5]);
+  });
+  test('it renames an article before this version ever sent anything: still one article', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    await old.rename('riz', 'riz rond'); await old.afterPush(); await p.afterPush();
+    assert.deepEqual((await p.state()).catalog.filter(c => c.n.startsWith('riz')).map(c => c.n), ['riz rond']);
+  });
+  test('it types a price later than one typed here offline: the later one wins, both are logged', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    p.goOffline(); await p.chip('lait'); await p.setPrice('lait', '2');
+    await old.clock(60); await old.chip('lait'); await old.setPrice('lait', '3'); await old.afterPush();
+    await p.goOnline(); await p.afterPush();
+    for (const x of [p, old]) assert.equal(await x.price('lait'), 3);
+    assert.deepEqual((await p.log()).map(e => e.new), [2, 3]);
+  });
+  test('receiving its price sends nothing back: what is being typed there stays', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    await old.chip('lait'); await old.chip('riz'); await old.afterPush();
+    await old.setPrice('lait', '1,8'); await old.tapIn('riz', '[data-price]'); await old.typeOver('1');
+    await old.settle(3500);                                    // its send, then ours if there were one
+    await old.page.keyboard.type('2,5'); await old.page.keyboard.press('Enter'); await old.afterPush();
+    for (const x of [p, old]) assert.deepEqual([await x.price('lait'), await x.price('riz')], [1.8, 12.5]);
+  });
+  test('update after offline use of it: created article kept, replaced price in the log', async () => {
+    const other = await phone({ old: true }); await other.settle(300);
+    const old = await phone({ old: true, offline: true });
+    await old.chip('lait'); await old.setPrice('lait', '1,5'); await old.create('Tofu', '4');
+    const saved = await old.page.evaluate(() => localStorage.courses_v2);
+    const p = await phone({ offline: true });
+    await p.page.evaluate(s => { localStorage.clear(); localStorage.courses_v2 = s; }, saved);
+    p.online = true; await p.reload(); await p.settle(300); await p.afterPush();
+    assert.equal(await p.price('Tofu'), 4); assert.equal(await other.price('Tofu'), 4);
+    assert.deepEqual((await p.log()).map(e => [e.article, e.old, e.new]), [['lait', 1.5, 1.29]]);
+  });
+  test('a first visit takes the store as it is: no example article added, nothing logged', async () => {
+    const a = await phone(); await a.settle(300);
+    await a.page.click('#openCfg'); await (await (await a.cfg('PQ')).$('.cfg-del')).click(); await a.back();
+    await a.chip('lait'); await a.setPrice('lait', '2'); await a.afterPush();
+    const p = await phone(); await p.settle(300); await p.afterPush();
+    assert.equal(await p.price('PQ'), undefined); assert.equal(await p.price('lait'), 2);
+    assert.equal((await p.log()).length, 1);
   });
   test('state saved by it opens here unchanged, and it opens state saved here', async () => {
     const p = await phone(); await p.chip('lait'); await p.setPrice('lait', '2');

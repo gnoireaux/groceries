@@ -143,6 +143,22 @@ describe('a device still on the version without a log', () => {
     assert.deepEqual(priceDifferences([mine], stale, T0 + DAY, 'old-mac'), []);
     assert.equal(catalogFromRemote([mine], stale, stale, log).catalog[0].p, 2);
   });
+  test('its quick correction is kept, though its catalogue never says when a price was typed', () => {
+    const mine = article('lait', 1.29), receive = (p, ts) => {
+      const items = [article('lait', p)]; log = mergeLogs(log, priceDifferences([mine], items, ts, 'old-phone', false, log));
+      Object.assign(mine, catalogFromRemote([mine], items, [mine], log).catalog[0]);
+    };
+    let log = [];
+    receive(139, T0); receive(1.39, T0 + 2500);
+    assert.equal(mine.p, 1.39); assert.deepEqual(log.map(e => [e.old, e.new]), [[1.29, 139], [139, 1.39]]);
+  });
+  test('its price typed before ours but received after is logged at its time, ours stays', () => {
+    const mine = article('lait', 1); let log = [typed(mine, 2, T0 + DAY)];
+    const items = [article('lait', 5)];
+    log = mergeLogs(log, priceDifferences([mine], items, T0, 'old-phone', false, log));
+    assert.equal(catalogFromRemote([mine], items, [mine], log).catalog[0].p, 2);
+    assert.deepEqual(log.map(e => e.new), [5, 2]);
+  });
   test('a price it changes after having seen ours is kept', () => {
     const mine = article('lait', 1); let log = [typed(mine, 2, T0)];
     const theirs = [{ ...mine, p: 2.5 }];                              // old version keeps unknown fields

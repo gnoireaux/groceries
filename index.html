@@ -341,7 +341,7 @@
 </div>
 
 <script>
-const APP_VERSION='2026-12-24 14:07';   // build stamp — bump on each deploy so phone can confirm it loaded latest
+const APP_VERSION='2026-12-25 00:18';   // build stamp — bump on each deploy so phone can confirm it loaded latest
 const SEED=[
 {n:'carottes',p:1.49,note:'sachet'},
 {n:'oranges table',p:2.79,note:''},
@@ -498,56 +498,93 @@ function changePrice(c,p,unit,now,device){
   c.p=p; c.unit=unit; c.priceWhen=when;
   return e;
 }
-// an event newer than the entry's own price wins; returns true if the catalogue changed
+// an event newer than the entry's own price wins; returns true if a price or unit changed
 function applyLogToCatalog(catalog,log){
   const latest=new Map(); let changed=false;
   for(const e of log) latest.set(e.article,e);        // log is oldest → newest
   for(const c of catalog) for(const k of articleKeys(c)){
     const e=latest.get(k);
-    if(e && e.when>(c.priceWhen||0)){ c.p=e.new; c.unit=e.unit; c.priceWhen=e.when; changed=true; }
+    if(e && e.when>(c.priceWhen||0)){ if(c.p!==e.new||c.unit!==e.unit) changed=true; c.p=e.new; c.unit=e.unit; c.priceWhen=e.when; }
   }
   return changed;
 }
 // `after` replaces `before` without events (imported file, or a device still on the version without a log)
-function priceDifferences(before,after,now,device,evenIfOlder){
+// The version without a log never updates `priceWhen`: a price it typed is told from a stale one by the log.
+function priceAt(events,t){                          // events of one article, oldest first
+  let at=events.length?{p:events[0].old,unit:events[0].oldUnit||events[0].unit}:null;
+  for(const e of events) if(e.when<=t) at={p:e.new,unit:e.unit};
+  return at;
+}
+function priceDifferences(before,after,now,device,evenIfOlder,log=[]){
   const byKey=new Map(before.flatMap(c=>articleKeys(c).map(k=>[k,c]))), events=[];
   for(const a of after){
     const b=byKey.get(a.key); if(!b) continue;
-    if(!evenIfOlder && (a.priceWhen||0)<(b.priceWhen||0)) continue;   // its author had not seen our price
-    const prev={key:a.key,n:a.n,p:b.p,unit:b.unit,priceWhen:Math.max(a.priceWhen||0,b.priceWhen||0)};
-    const e=changePrice(prev,a.p,a.unit||'pce',now,device);
+    const unit=a.unit||'pce', seen=a.priceWhen||0, same=x=>x&&x.p===a.p&&x.unit===unit;
+    let from=b, when=Math.max(seen,b.priceWhen||0);
+    if(!evenIfOlder && seen<(b.priceWhen||0)){          // its author had not seen our price…
+      const events=log.filter(e=>articleKeys(b).includes(e.article)), known=priceAt(events,seen);
+      const sent=events.filter(e=>e.device===device&&e.when>=seen).at(-1);
+      if(!known||same(known)||(sent&&same({p:sent.new,unit:sent.unit}))) continue;   // …and typed none, or it is logged
+      if(now<b.priceWhen){ from=priceAt(events,now); when=seen; }                    // typed before ours
+    }
+    const prev={key:a.key,n:a.n,p:from.p,unit:from.unit,priceWhen:when};
+    const e=changePrice(prev,a.p,unit,now,device);
     if(e) events.push(e);
     if(prev.priceWhen) a.priceWhen=prev.priceWhen;
+  }
+  return events;
+}
+// first exchange after the update from the version without a log: the store's price replaces the one here,
+// which may have been typed offline → the log keeps it
+function replacedPrices(local,remote,log,now,device){
+  const byKey=new Map(local.flatMap(c=>articleKeys(c).map(k=>[k,c]))), events=[];
+  for(const a of remote){
+    const c=byKey.get(a.key), unit=a.unit||'pce';
+    if(!c || c.p==null || c.priceWhen || (c.p===a.p&&c.unit===unit)) continue;
+    if(log.some(e=>e.article===a.key&&(e.old===c.p||e.new===c.p))) continue;         // already in the log
+    const e={article:a.key,name:a.n,old:c.p,new:a.p,unit,when:a.priceWhen?a.priceWhen+1:now,device};
+    if(c.unit!==unit) e.oldUnit=c.unit;
+    events.push(e);
   }
   return events;
 }
 // received catalogue + what this device changed since `base`, the last catalogue both had.
 // Prices: newest event wins. changed = the result holds something the other device lacks → send it back.
 const ident=c=>c.key||'id:'+c.id;
-const EDITABLE=['n','note','tier','uses','last','oldKeys'];
-function catalogFromRemote(local,remote,base,log){
+const EDITABLE=['note','tier','uses','last','oldKeys'];
+// oldWriter: sent by the version without a log, which may not have read our last changes
+function catalogFromRemote(local,remote,base,log,oldWriter=false){
   const received=remote.map(c=>({...c}));
   giveKeys(received,local);
   const mine=new Map(local.map(c=>[ident(c),c])), both=new Map(base.map(c=>[ident(c),c]));
   const catalog=received.filter(c=>mine.has(ident(c))||!both.has(ident(c))).map(c=>({...c}));   // deleted here → stays deleted
   let changed=catalog.length<received.length;
-  const theirs=new Map(catalog.map(c=>[ident(c),c])), names=new Map(catalog.map(c=>[norm(c.n),c]));
+  const theirs=new Map(catalog.map(c=>[ident(c),c]));
   const ids=new Set(catalog.map(c=>c.id));
   let nextId=Math.max(0,...ids,...local.map(c=>c.id))+1;
   for(const c of local){
     const r=theirs.get(ident(c)), b=both.get(ident(c));
     if(r&&b){                                         // field by field: edited here → ours, else theirs
+      const newer=(c.nameWhen||0)-(r.nameWhen||0);    // name: the last one typed
+      if(c.n!==r.n && (newer>0 || (newer===0 && c.n!==b.n))){ r.n=c.n; if(c.nameWhen) r.nameWhen=c.nameWhen; changed=true; }
       for(const f of EDITABLE) if(String(c[f])!==String(b[f]) && String(c[f])!==String(r[f])){ r[f]=c[f]; changed=true; }
       // price or unit changed here without an event: same-name merge, or kg/pièce on an article without price
       if((c.p!==b.p||c.unit!==b.unit) && (c.p!==r.p||c.unit!==r.unit) && (c.priceWhen||0)>=(r.priceWhen||0)){
         r.p=c.p; r.unit=c.unit; if(c.priceWhen) r.priceWhen=c.priceWhen; changed=true; }
-    }else if(!r&&!b){                                 // created here since
+    }
+  }
+  const names=new Map(catalog.map(c=>[norm(c.n),c]));  // after the renames above: a freed name is free
+  for(const c of local){
+    const r=theirs.get(ident(c)), b=both.get(ident(c));
+    // absent from an old version's catalogue: not read by it, unless it renamed it (then the id is still there)
+    const unread=!r&&b&&oldWriter&&(c.priceWhen||!received.some(x=>x.id===c.id));
+    if((!r&&!b)||unread){                             // created here since
       changed=true;
       const same=c.key&&names.get(norm(c.n));         // …and on the other device: one article, both histories
       if(same){ same.oldKeys=[...(same.oldKeys||[]),c.key]; continue; }
       const n={...c}; if(ids.has(n.id)) n.id=nextId++; // both devices numbered an article alike
       ids.add(n.id); catalog.unshift(n);
-    }                                                 // !r&&b: deleted on the other device
+    }                                                 // else !r&&b: deleted on the other device
   }
   if(applyLogToCatalog(catalog,log)) changed=true;
   return {catalog,changed,received};
@@ -596,14 +633,23 @@ function addToLog(events){
   try{localStorage.setItem(LOG_LS,JSON.stringify(priceLog));}catch(e){}
 }
 
+/* S.syncBase = last catalogue both devices had: what differs from it was edited here. Saved in the same write
+   as the catalogue: a second tab that saves an older catalogue then saves the base that goes with it. */
+const copy=x=>JSON.parse(JSON.stringify(x));
 let S=load();
 
 function load(){
-  try{const j=JSON.parse(localStorage.getItem(LS)); if(j&&j.catalog) return migrate(j);}catch(e){}
+  try{const j=JSON.parse(localStorage.getItem(LS));
+    if(j&&j.catalog){
+      const s=migrate(j);
+      // saved by the version without a log: only the example articles are known to be on the other device too
+      if(!s.syncBase) s.syncBase={items:copy(s.catalog.filter(c=>c.id<=SEED.length)),updated:true};
+      return s;
+    }}catch(e){}
   let id=1;
   const catalog=SEED.map(s=>({id:id++,n:s.n,p:s.p,note:s.note,unit:'pce',uses:0,last:0,tier:'mid'}));
   giveKeys(catalog);
-  return {catalog, list:[], target:25, mode:'maison', nextId:id, theme:null};
+  return {catalog, list:[], target:25, mode:'maison', nextId:id, theme:null, syncBase:{items:copy(catalog)}};
 }
 // backfill fields added after a state was first saved
 function migrate(j){
@@ -614,7 +660,8 @@ function migrate(j){
   if(j.priceLog){ addToLog(j.priceLog); delete j.priceLog; }   // from an exported file
   return dedupCatalog(j);
 }
-function save(){try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){} try{syncOnSave();}catch(e){}}
+function store(){try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){}}
+function save(){store(); try{syncOnSave();}catch(e){}}
 function newId(){return S.nextId++;}
 // every price or unit the user types goes through here: catalogue, list line, log, other device
 function setPrice(cat,p,unit){
@@ -856,7 +903,7 @@ function cfgRow(c,tier){
   // name + price/unit
   const mid=document.createElement('div'); mid.className='cfg-mid';
   const name=document.createElement('input'); name.className='cfg-name'; name.type='text'; name.placeholder='Nom de l’article';
-  draftField(name,'cfg-name:'+c.id,c.n,text=>{ c.n=text; giveKeys(S.catalog); const l=S.list.find(x=>x.catId===c.id); if(l) l.n=c.n; save(); });
+  draftField(name,'cfg-name:'+c.id,c.n,text=>{ c.n=text; c.nameWhen=Math.max(Date.now(),(c.nameWhen||0)+1); giveKeys(S.catalog); const l=S.list.find(x=>x.catId===c.id); if(l) l.n=c.n; save(); });
   const sub=document.createElement('div'); sub.className='cfg-sub';
   const price=document.createElement('input'); price.className='cfg-price'; price.type='text'; price.inputMode='decimal';
   price.placeholder='prix'; price.setAttribute('aria-label','Prix');
@@ -1093,7 +1140,7 @@ new IntersectionObserver(([e])=>{$('top').classList.toggle('stuck',!e.isIntersec
 
 /* ---------- export / import (JSON backup — the sync method) ---------- */
 function exportJSON(){
-  const blob=new Blob([JSON.stringify({...S,priceLog},null,1)],{type:'application/json'});
+  const blob=new Blob([JSON.stringify({...S,syncBase:undefined,priceLog},null,1)],{type:'application/json'});
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');
   const d=new Date().toISOString().slice(0,10);
@@ -1112,7 +1159,8 @@ function importJSON(){
         if(!j||!Array.isArray(j.catalog)) throw new Error('format');
         if(!confirm('Remplacer la liste et le catalogue actuels par le fichier importé ?')) return;
         const before=S.catalog;
-        S=migrate(j);
+        S={...migrate(j),syncBase:S.syncBase};
+        for(const c of S.catalog){ const b=before.find(x=>x.key===c.key); if(b&&b.n!==c.n) c.nameWhen=Date.now(); }   // the file's name wins
         const events=priceDifferences(before,S.catalog,Date.now(),DEVICE_ID,true);
         addToLog(events); pushPriceEvents(events);
         save(); render();
@@ -1150,14 +1198,7 @@ let syncCatRef=null, syncLogRef=null, syncReady=false, catalogRead=false, applyi
 let lastCatalogJson=JSON.stringify(S.catalog);   // to detect catalog-only changes in save()
 let lastRead='', sending='', lastReadTs=0;        // which catalog was last read or written / is being written
 const writeId=d=>(d.updatedAt||0)+'|'+d.updatedBy;  // two devices can write in the same millisecond
-// last catalog both devices had: what differs from it was edited here. exchanged=false → taken from this device alone
-const BASE_LS='courses_sync_base';
-let syncBase=null; try{syncBase=JSON.parse(localStorage.getItem(BASE_LS));}catch(e){}
-function setSyncBase(items,exchanged){
-  const json=JSON.stringify({items,exchanged}); syncBase=JSON.parse(json);
-  try{localStorage.setItem(BASE_LS,json);}catch(e){}
-}
-if(!syncBase) setSyncBase(S.catalog,false);
+function setSyncBase(items){ S.syncBase={items:copy(items),exchanged:true}; }
 
 function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');
   s.src=src; s.onload=res; s.onerror=()=>rej(new Error('load '+src)); document.head.appendChild(s);});}
@@ -1219,22 +1260,22 @@ function applyRemoteCatalog(snap){
   const ts=d.updatedAt||0, id=writeId(d);
   if(id===lastRead) return;
   lastRead=id; lastReadTs=ts;
-  if(id===sending){ setSyncBase(d.items,true); return; }    // our own
+  if(id===sending){ setSyncBase(d.items); store(); return; }    // our own
   applyingRemote=true;
   let events=[];
-  if(!d.priceLog && syncBase.exchanged){                        // other device on the version without a log
-    giveKeys(d.items,S.catalog);
-    events=priceDifferences(S.catalog,d.items,ts,d.updatedBy||'?');
-    addToLog(events); pushPriceEvents(events);
-  }
-  const before=S.catalog, {catalog,changed,received}=catalogFromRemote(before,d.items,syncBase.items,priceLog);
-  S.catalog=catalog; setSyncBase(received,true);
+  giveKeys(d.items,S.catalog);
+  if(S.syncBase.updated) events=replacedPrices(S.catalog,d.items,priceLog,ts,DEVICE_ID);
+  else if(!d.priceLog && S.syncBase.exchanged) events=priceDifferences(S.catalog,d.items,ts,d.updatedBy||'?',false,priceLog);
+  addToLog(events); pushPriceEvents(events);
+  const before=S.catalog, oldWriter=!d.priceLog&&!!S.syncBase.exchanged;
+  const {catalog,changed,received}=catalogFromRemote(before,d.items,S.syncBase.items,priceLog,oldWriter);
+  S.catalog=catalog; setSyncBase(received);
   S.nextId=Math.max(S.nextId,...catalog.map(c=>c.id+1));      // ids given by the other device are taken
   reconcileList(before);                                      // re-link list lines after catalog swap
   lastCatalogJson=JSON.stringify(S.catalog);
   save(); renderAll();
   applyingRemote=false;
-  if(changed||events.length) schedulePush();
+  if(changed) schedulePush();                                  // not for its price alone: a page being typed in would redraw
 }
 function renderAll(){
   render(); renderConfigBody(); refreshPriceLogPages();
@@ -1253,7 +1294,7 @@ function reconcileList(before=S.catalog){
 }
 
 // A transaction, so an unread catalog is never overwritten: it reaches applyRemoteCatalog, which merges and sends.
-// Offline it fails instead of queueing a stale catalog; nothing is lost meanwhile, syncBase tells what is unsent.
+// Offline it fails instead of queueing a stale catalog; nothing is lost meanwhile, S.syncBase tells what is unsent.
 const RETRY_MS=20000;
 function pushCatalog(){
   if(!catalogRead) return;
@@ -1265,7 +1306,7 @@ function pushCatalog(){
     if(d && writeId(d)!==read) return false;
     t.set(syncCatRef,doc);
     return true;
-  }).then(sent=>{ if(sent && (lastRead===read||lastRead===id)){ lastRead=id; lastReadTs=doc.updatedAt; setSyncBase(doc.items,true); } },
+  }).then(sent=>{ if(sent && (lastRead===read||lastRead===id)){ lastRead=id; lastReadTs=doc.updatedAt; setSyncBase(doc.items); store(); } },
     e=>{ console.warn('[sync] push',e); schedulePush(RETRY_MS); });
 }
 
