@@ -78,7 +78,7 @@ describe('price log', () => {
     await (await row.$('.cfg-hist')).click();
     assert.equal(await p.text('.log-ov .cfg-title'), 'lait entier');
     const lines = await shown(p);
-    assert.match(lines[0], /1,35 € → 1,35 €\/kg$/); assert.match(lines[1], /1,29 € → 1,35 € \+4,7 %$/);
+    assert.match(lines[0], /1,35 €\/pièce → 1,35 €\/kg$/); assert.match(lines[1], /1,29 € → 1,35 € \+4,7 %$/);
     await p.back();
     await p.page.click('#cfgAdd');
     const fresh = await p.cfg('');
