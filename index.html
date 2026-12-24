@@ -222,6 +222,7 @@
   .catpanel-hd .cfgbtn{border:1px solid var(--line); background:var(--surface); color:var(--ink-soft);
     font-size:.72rem; font-weight:600; padding:5px 11px; border-radius:99px;}
   .catpanel-hd .cfgbtn:active{background:var(--surface-2)}
+  .catbtns{display:flex; gap:6px;}
   .cattier-hd{font-size:.68rem; text-transform:uppercase; letter-spacing:.1em; font-weight:700; color:var(--ink-faint);
     padding:14px 4px 8px; display:flex; justify-content:space-between; align-items:baseline;}
   .cattier-hd .cnt{font-variant-numeric:tabular-nums; color:var(--ink-faint); font-weight:600;}
@@ -269,6 +270,18 @@
   .cfg-unit.kg{border-color:var(--accent); color:var(--accent); background:var(--accent-soft)}
   .cfg-del{border:0; background:transparent; font-size:1.1rem; padding:6px 4px; flex:none; align-self:center; opacity:.7;}
   .cfg-del:active{opacity:1; transform:scale(.9)}
+  .cfg-hist{margin-left:auto; padding:5px 9px;}
+
+  /* ---- price log pages ---- */
+  .log-now{min-width:64px; text-align:right; font-size:.85rem; font-weight:600; color:var(--ink-soft);}
+  .log-row{display:flex; align-items:center; gap:10px; width:100%; text-align:left; background:var(--surface);
+    border:1px solid var(--line); border-radius:14px; padding:10px 12px; margin-bottom:8px; box-shadow:var(--shadow);}
+  .log-row .nm{flex:1; min-width:0; display:flex; flex-direction:column;}
+  .log-row .nm .t{font-size:.95rem; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .log-row .nm .note{font-size:.74rem; color:var(--ink-faint)}
+  .log-what{font-size:.86rem; font-weight:600; text-align:right;}
+  .log-pct{flex:none; min-width:52px; text-align:right; font-size:.82rem; font-weight:600; color:var(--ink-faint);}
+  .log-pct.up{color:var(--over)} .log-pct.down{color:var(--good)}
   .cfg-ver{flex:none; text-align:center; font-size:.68rem; color:var(--ink-faint);
     font-variant-numeric:tabular-nums; padding:8px 14px calc(12px + env(safe-area-inset-bottom));}
   .app-ver{text-align:center; font-size:.66rem; color:var(--ink-faint);
@@ -328,7 +341,7 @@
 </div>
 
 <script>
-const APP_VERSION='2026-08-29 23:58';   // build stamp — bump on each deploy so phone can confirm it loaded latest
+const APP_VERSION='2026-12-24 13:52';   // build stamp — bump on each deploy so phone can confirm it loaded latest
 const SEED=[
 {n:'carottes',p:1.49,note:'sachet'},
 {n:'oranges table',p:2.79,note:''},
@@ -406,6 +419,7 @@ const SEED=[
 const LS='courses_v2';
 const eur=new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR',minimumFractionDigits:2,maximumFractionDigits:2});
 const fmt=v=>eur.format(v||0);
+/* ==== PURE:BEGIN — no DOM, no storage, no network: tests/price-log.test.mjs runs this block in node ==== */
 const norm=s=>(s||'').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim();
 const parseNum=s=>{const v=parseFloat(String(s).replace(',','.').replace(/[^0-9.]/g,''));return isNaN(v)?null:v;};
 
@@ -417,22 +431,7 @@ function moveTier(cat,dir){                        // dir −1 promote, +1 demot
   const i=Math.min(TIERS.length-1,Math.max(0,tierRank(cat.tier)+dir));
   cat.tier=TIERS[i]; save();
 }
-
-let S=load();
-
-function load(){
-  try{const j=JSON.parse(localStorage.getItem(LS)); if(j&&j.catalog) return migrate(j);}catch(e){}
-  let id=1;
-  return {catalog:SEED.map(s=>({id:id++,n:s.n,p:s.p,note:s.note,unit:'pce',uses:0,last:0,tier:'mid'})),
-          list:[], target:25, mode:'maison', nextId:id, theme:null};
-}
-// backfill fields added after a state was first saved
-function migrate(j){
-  j.catalog.forEach(c=>{ if(!c.unit) c.unit='pce'; if(c.uses==null) c.uses=0; if(c.last==null) c.last=0;
-    if(!c.tier) c.tier=(c.uses>0?'fav':'mid'); });   // seed Fréquents from prior use
-  j.list.forEach(l=>{ if(!l.unit) l.unit='pce'; });
-  return dedupCatalog(j);
-}
+function round(n){return Math.round(n*1000)/1000;}
 // collapse catalog entries sharing a normalized name (merge uses/price/unit, repoint list refs)
 function dedupCatalog(j){
   const byNorm=new Map(), remap=new Map(), kept=[];
@@ -441,9 +440,13 @@ function dedupCatalog(j){
     if(s){
       s.uses=(s.uses||0)+(c.uses||0);
       s.last=Math.max(s.last||0,c.last||0);
-      if(s.p==null && c.p!=null) s.p=c.p;
+      const newer=(c.priceWhen||0)>(s.priceWhen||0);         // last typed price wins, with its unit
+      if(c.p!=null && (newer || s.p==null)){ s.p=c.p; if(newer) s.unit=c.unit; }
+      if(!s.priceWhen && !c.priceWhen && c.unit==='kg') s.unit='kg';
+      if(newer) s.priceWhen=c.priceWhen;
+      const keys=[...new Set([...articleKeys(s),...articleKeys(c)])];
+      if(keys.length){ s.key=keys[0]; if(keys.length>1) s.oldKeys=keys.slice(1); }
       if(!s.note && c.note) s.note=c.note;
-      if(s.unit!=='kg' && c.unit==='kg') s.unit='kg';
       if(tierRank(c.tier)<tierRank(s.tier)) s.tier=c.tier;   // keep most-prominent tier
       remap.set(c.id,s.id);
     } else { byNorm.set(key,c); kept.push(c); }
@@ -459,8 +462,164 @@ function dedupCatalog(j){
   j.list=lines;
   return j;
 }
+
+/* ---------- price log ----------
+   Append-only events {article,name,old,new,unit,oldUnit?,when,device}; nothing edits or removes one.
+   article = the catalogue entry's `key`, given once: a rename keeps it, a merge keeps the other in `oldKeys`.
+   Catalogue entries carry `priceWhen` = time of the event that set their price (absent: never logged). */
+const CORRECTION_MS=10*60*1000;      // same article + device re-typed within this → shown as one change
+const articleKeys=c=>c.key?[c.key,...(c.oldKeys||[])]:[];
+const eventId=e=>e.when+'|'+e.device+'|'+e.article;
+
+// name-based, so two devices give the same article the same key without talking to each other
+function giveKeys(catalog,known=[]){
+  const used=new Set(catalog.flatMap(articleKeys));
+  const byName=new Map(known.filter(c=>c.key).map(c=>[norm(c.n),c]));
+  for(const c of catalog){
+    const name=norm(c.n); if(c.key||!name) continue;
+    const k=byName.get(name);
+    if(k && !used.has(k.key)){ c.key=k.key; if(k.oldKeys) c.oldKeys=k.oldKeys; }
+    else c.key=used.has(name)?name+'#'+c.id:name;
+    used.add(c.key);
+  }
+}
+function mergeLogs(a,b){
+  const byId=new Map();
+  for(const e of [...a,...b]) if(e&&e.article&&Number.isFinite(e.when)&&!byId.has(eventId(e))) byId.set(eventId(e),e);
+  return [...byId.values()].sort((x,y)=>x.when-y.when||(eventId(x)<eventId(y)?-1:1));
+}
+// sets price + unit on a catalogue entry; returns the event to log, or null when nothing worth logging changed
+function changePrice(c,p,unit,now,device){
+  if(c.p===p && c.unit===unit) return null;
+  if(c.p==null && p==null){ c.unit=unit; return null; }
+  const when=Math.max(now,(c.priceWhen||0)+1);        // a phone with a late clock still comes after what it saw
+  const e={article:c.key,name:c.n,old:c.p,new:p,unit,when,device};
+  if(c.p!=null && c.unit!==unit) e.oldUnit=c.unit;
+  c.p=p; c.unit=unit; c.priceWhen=when;
+  return e;
+}
+// an event newer than the entry's own price wins; returns true if the catalogue changed
+function applyLogToCatalog(catalog,log){
+  const latest=new Map(); let changed=false;
+  for(const e of log) latest.set(e.article,e);        // log is oldest → newest
+  for(const c of catalog) for(const k of articleKeys(c)){
+    const e=latest.get(k);
+    if(e && e.when>(c.priceWhen||0)){ c.p=e.new; c.unit=e.unit; c.priceWhen=e.when; changed=true; }
+  }
+  return changed;
+}
+// `after` replaces `before` without events (imported file, or a device still on the version without a log)
+function priceDifferences(before,after,now,device,evenIfOlder){
+  const byKey=new Map(before.flatMap(c=>articleKeys(c).map(k=>[k,c]))), events=[];
+  for(const a of after){
+    const b=byKey.get(a.key); if(!b) continue;
+    if(!evenIfOlder && (a.priceWhen||0)<(b.priceWhen||0)) continue;   // its author had not seen our price
+    const prev={key:a.key,n:a.n,p:b.p,unit:b.unit,priceWhen:Math.max(a.priceWhen||0,b.priceWhen||0)};
+    const e=changePrice(prev,a.p,a.unit||'pce',now,device);
+    if(e) events.push(e);
+    if(prev.priceWhen) a.priceWhen=prev.priceWhen;
+  }
+  return events;
+}
+// received catalogue + what this device changed since `base`, the last catalogue both had.
+// Prices: newest event wins. changed = the result holds something the other device lacks → send it back.
+const ident=c=>c.key||'id:'+c.id;
+const EDITABLE=['n','note','tier','uses','last','oldKeys'];
+function catalogFromRemote(local,remote,base,log){
+  const received=remote.map(c=>({...c}));
+  giveKeys(received,local);
+  const mine=new Map(local.map(c=>[ident(c),c])), both=new Map(base.map(c=>[ident(c),c]));
+  const catalog=received.filter(c=>mine.has(ident(c))||!both.has(ident(c))).map(c=>({...c}));   // deleted here → stays deleted
+  let changed=catalog.length<received.length;
+  const theirs=new Map(catalog.map(c=>[ident(c),c])), names=new Map(catalog.map(c=>[norm(c.n),c]));
+  const ids=new Set(catalog.map(c=>c.id));
+  let nextId=Math.max(0,...ids,...local.map(c=>c.id))+1;
+  for(const c of local){
+    const r=theirs.get(ident(c)), b=both.get(ident(c));
+    if(r&&b){                                         // field by field: edited here → ours, else theirs
+      for(const f of EDITABLE) if(String(c[f])!==String(b[f]) && String(c[f])!==String(r[f])){ r[f]=c[f]; changed=true; }
+    }else if(!r&&!b){                                 // created here since
+      changed=true;
+      const same=c.key&&names.get(norm(c.n));         // …and on the other device: one article, both histories
+      if(same){ same.oldKeys=[...(same.oldKeys||[]),c.key]; continue; }
+      const n={...c}; if(ids.has(n.id)) n.id=nextId++; // both devices numbered an article alike
+      ids.add(n.id); catalog.unshift(n);
+    }                                                 // !r&&b: deleted on the other device
+  }
+  if(applyLogToCatalog(catalog,log)) changed=true;
+  return {catalog,changed,received};
+}
+// log → what is shown, newest first: quick corrections folded, no-ops dropped
+function shownChanges(log){
+  const last=new Map(), out=[];
+  for(const e of log){
+    const c=last.get(e.article);
+    if(c && c.device===e.device && e.when-c.when<=CORRECTION_MS)
+      Object.assign(c,{new:e.new,unit:e.unit,name:e.name,when:e.when});
+    else { const n={...e,oldUnit:e.oldUnit||e.unit}; last.set(e.article,n); out.push(n); }
+  }
+  return out.filter(c=>c.old!==c.new || (c.new!=null && c.oldUnit!==c.unit)).sort((a,b)=>b.when-a.when);
+}
+const changeRatio=c=>(c.old>0 && c.new!=null && c.unit===c.oldUnit)?c.new/c.old-1:null;   // €/pièce vs €/kg: no percent
+/* ==== PURE:END ==== */
+
+/* ---------- drafts: text being typed survives a reload or a re-render ---------- */
+const DRAFTS_LS='courses_drafts';
+let drafts={}; try{drafts=JSON.parse(localStorage.getItem(DRAFTS_LS))||{};}catch(e){}
+function setDraft(id,text){
+  if(text?drafts[id]===text:!(id in drafts)) return;
+  if(text) drafts[id]=text; else delete drafts[id];
+  try{localStorage.setItem(DRAFTS_LS,JSON.stringify(drafts));}catch(e){}
+}
+// text field that keeps a draft; onCommit(text) on Enter or leaving the field, only if the text changed
+function draftField(inp,id,stored,onCommit,onDone){
+  inp.value=(id in drafts)?drafts[id]:stored;
+  let done=false;
+  inp.oninput=()=>setDraft(id,inp.value===stored?'':inp.value||' ');   // ' ' = emptied on purpose
+  inp.onblur=()=>{ if(done||!inp.isConnected) return; if(onDone) done=true;
+    const text=inp.value.trim(); setDraft(id,'');
+    if(inp.value!==stored){ onCommit(text); stored=inp.value; }
+    if(onDone) onDone(); };
+  inp.onkeydown=e=>{ if(e.key==='Enter'){e.preventDefault(); inp.blur();}
+    if(e.key==='Escape'){ setDraft(id,''); inp.value=stored; inp.blur(); } };
+}
+
+/* ---------- price log storage: own key, so a tap on the list never rewrites it ---------- */
+const LOG_LS='courses_price_log';
+let priceLog=[]; try{priceLog=mergeLogs(JSON.parse(localStorage.getItem(LOG_LS))||[],[]);}catch(e){}
+function addToLog(events){
+  if(!events.length) return;
+  priceLog=mergeLogs(priceLog,events);
+  try{localStorage.setItem(LOG_LS,JSON.stringify(priceLog));}catch(e){}
+}
+
+let S=load();
+
+function load(){
+  try{const j=JSON.parse(localStorage.getItem(LS)); if(j&&j.catalog) return migrate(j);}catch(e){}
+  let id=1;
+  const catalog=SEED.map(s=>({id:id++,n:s.n,p:s.p,note:s.note,unit:'pce',uses:0,last:0,tier:'mid'}));
+  giveKeys(catalog);
+  return {catalog, list:[], target:25, mode:'maison', nextId:id, theme:null};
+}
+// backfill fields added after a state was first saved
+function migrate(j){
+  j.catalog.forEach(c=>{ if(!c.unit) c.unit='pce'; if(c.uses==null) c.uses=0; if(c.last==null) c.last=0;
+    if(!c.tier) c.tier=(c.uses>0?'fav':'mid'); });   // seed Fréquents from prior use
+  j.list.forEach(l=>{ if(!l.unit) l.unit='pce'; });
+  giveKeys(j.catalog);
+  if(j.priceLog){ addToLog(j.priceLog); delete j.priceLog; }   // from an exported file
+  return dedupCatalog(j);
+}
 function save(){try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){} try{syncOnSave();}catch(e){}}
 function newId(){return S.nextId++;}
+// every price or unit the user types goes through here: catalogue, list line, log, other device
+function setPrice(cat,p,unit){
+  if(!cat.key) cat.key='#'+Date.now().toString(36);           // price typed before the name
+  const e=changePrice(cat,p,unit,Date.now(),DEVICE_ID);
+  if(e){ addToLog([e]); pushPriceEvents([e]); }
+  const l=S.list.find(x=>x.catId===cat.id); if(l){ l.p=cat.p; l.unit=cat.unit; }
+}
 
 /* ---------- totals ---------- */
 const lineTotal=l=>(l.p||0)*(l.qty||0);
@@ -537,7 +696,7 @@ function groupHead(txt,cnt,extra){
 }
 function rowEl(l){
   const row=document.createElement('div');
-  row.className='row'+(l.checked?' checked':'');
+  row.className='row'+(l.checked?' checked':''); row.dataset.id=l.id;
   const noPrice=(l.p==null);
 
   const check=document.createElement('button');
@@ -572,6 +731,21 @@ function rowEl(l){
   row.append(check,nm,step,tot,del);
   return row;
 }
+// after a reload: put back what was being typed, in the field where it was
+function restoreDrafts(){
+  const id=Object.keys(drafts).find(k=>k.includes(':'))||'';
+  const [field,ref]=id.split(':');
+  if(field.startsWith('cfg-')){
+    openConfig();
+    const inp=document.querySelector(`#cfgBody [data-id="${ref}"] .${field}`);
+    if(inp){ inp.scrollIntoView({block:'center'}); inp.focus(); } else setDraft(id,'');
+  }else if(id){
+    const l=S.list.find(l=>String(l.id)===ref), row=l&&document.querySelector(`.row[data-id="${ref}"]`);
+    if(!row) setDraft(id,'');
+    else if(field==='price') editPrice(l,row.querySelector('[data-price]'));
+    else editQty(l,row.querySelector('.q'));
+  }else if(drafts.search){ search.value=drafts.search; search.focus(); renderResults(); }
+}
 function renderFoot(){
   let foot=document.querySelector('.foot'); if(foot) foot.remove();
   if(!S.list.length) return;
@@ -600,8 +774,9 @@ function renderCatalogPanel(){
   if(!S.catalog.length) return;
   p=document.createElement('div'); p.className='catpanel';
   const hd=document.createElement('div'); hd.className='catpanel-hd';
-  hd.innerHTML=`<span>Catalogue</span>`
-    +`<button class="cfgbtn" id="openCfg" aria-label="Gérer les articles">⚙ Gérer</button>`;
+  hd.innerHTML=`<span>Catalogue</span><span class="catbtns">`
+    +`<button class="cfgbtn" id="openLog" aria-label="Changements de prix">📈 Prix</button>`
+    +`<button class="cfgbtn" id="openCfg" aria-label="Gérer les articles">⚙ Gérer</button></span>`;
   p.appendChild(hd);
 
   for(const tier of TIERS){
@@ -625,6 +800,7 @@ function renderCatalogPanel(){
     p.appendChild(grid);
   }
   p.querySelector('#openCfg').onclick=openConfig;
+  p.querySelector('#openLog').onclick=()=>openPriceLog();
   list.appendChild(p);
 }
 
@@ -649,9 +825,10 @@ function openConfig(){
   };
   renderConfigBody();
 }
-function closeConfig(){ const ov=$('cfgOv'); if(ov) ov.remove(); document.body.style.overflow=''; render(); }
+function closeConfig(){ leaveField(); const ov=$('cfgOv'); if(ov) ov.remove(); document.body.style.overflow=''; render(); }
 function renderConfigBody(){
   const body=$('cfgBody'); if(!body) return;
+  leaveField();
   body.innerHTML='';
   for(const tier of TIERS){
     const items=S.catalog.filter(c=>tierRank(c.tier)===tierRank(tier))
@@ -664,7 +841,7 @@ function renderConfigBody(){
   }
 }
 function cfgRow(c,tier){
-  const row=document.createElement('div'); row.className='cfg-row';
+  const row=document.createElement('div'); row.className='cfg-row'; row.dataset.id=c.id;
   const rank=tierRank(tier);
   // rank controls
   const rk=document.createElement('div'); rk.className='cfg-rank';
@@ -675,17 +852,18 @@ function cfgRow(c,tier){
   rk.append(up,dn);
   // name + price/unit
   const mid=document.createElement('div'); mid.className='cfg-mid';
-  const name=document.createElement('input'); name.className='cfg-name'; name.type='text'; name.value=c.n; name.placeholder='Nom de l’article';
-  name.onchange=()=>{ c.n=name.value.trim(); const l=S.list.find(x=>x.catId===c.id); if(l) l.n=c.n; save(); };
+  const name=document.createElement('input'); name.className='cfg-name'; name.type='text'; name.placeholder='Nom de l’article';
+  draftField(name,'cfg-name:'+c.id,c.n,text=>{ c.n=text; giveKeys(S.catalog); const l=S.list.find(x=>x.catId===c.id); if(l) l.n=c.n; save(); });
   const sub=document.createElement('div'); sub.className='cfg-sub';
   const price=document.createElement('input'); price.className='cfg-price'; price.type='text'; price.inputMode='decimal';
-  price.value=c.p==null?'':String(c.p).replace('.',','); price.placeholder='prix';
-  price.onchange=()=>{ const v=parseNum(price.value); c.p=(v==null?null:v);
-    const l=S.list.find(x=>x.catId===c.id); if(l) l.p=c.p; save(); };
+  price.placeholder='prix'; price.setAttribute('aria-label','Prix');
+  draftField(price,'cfg-price:'+c.id,priceText(c.p),text=>{ setPrice(c,parseNum(text),c.unit); save(); });
   const eu=document.createElement('span'); eu.className='cfg-eur'; eu.textContent='€';
   const unit=document.createElement('button'); unit.className='cfg-unit'+(c.unit==='kg'?' kg':''); unit.textContent=c.unit==='kg'?'kg':'pièce';
-  unit.onclick=()=>{ c.unit=(c.unit==='kg'?'pce':'kg'); const l=S.list.find(x=>x.catId===c.id); if(l) l.unit=c.unit; save(); unit.textContent=c.unit==='kg'?'kg':'pièce'; unit.classList.toggle('kg',c.unit==='kg'); };
-  sub.append(price,eu,unit);
+  unit.onclick=()=>{ setPrice(c,c.p,c.unit==='kg'?'pce':'kg'); save(); unit.textContent=c.unit==='kg'?'kg':'pièce'; unit.classList.toggle('kg',c.unit==='kg'); };
+  const hist=document.createElement('button'); hist.className='cfg-unit cfg-hist'; hist.textContent='📈'; hist.setAttribute('aria-label','Historique du prix');
+  hist.onclick=()=>openPriceLog(c);
+  sub.append(price,eu,unit,hist);
   mid.append(name,sub);
   // delete
   const del=document.createElement('button'); del.className='cfg-del'; del.innerHTML='🗑'; del.setAttribute('aria-label','Supprimer');
@@ -699,31 +877,78 @@ function cfgRow(c,tier){
   return row;
 }
 
+/* ---------- price log pages: recent changes of all articles, or one article's history ---------- */
+const SHOWN_MAX=200;
+const dayFmt=new Intl.DateTimeFormat('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+const timeFmt=new Intl.DateTimeFormat('fr-FR',{hour:'2-digit',minute:'2-digit'});
+const pctFmt=new Intl.NumberFormat('fr-FR',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
+const unitPrice=(p,unit)=>p==null?'—':fmt(p)+(unit==='kg'?'/kg':'');
+function openPriceLog(cat){
+  leaveField();
+  const ov=document.createElement('div'); ov.className='cfg-ov log-ov';
+  ov.innerHTML=`<div class="cfg-top">
+      <button class="cfg-close" aria-label="Fermer">‹ Retour</button>
+      <span class="cfg-title">${cat?esc(cat.n||'Article sans nom'):'Changements de prix'}</span>
+      <span class="log-now"></span>
+    </div><div class="cfg-body"></div>`;
+  ov.querySelector('.cfg-close').onclick=()=>{ ov.remove(); if(!document.querySelector('.cfg-ov')) document.body.style.overflow=''; };
+  ov.refresh=()=>{
+    if(cat) cat=S.catalog.find(c=>articleKeys(c).includes(cat.key))||cat;   // the sync replaces the entries
+    ov.querySelector('.log-now').textContent=cat?unitPrice(cat.p,cat.unit):'';
+    fillPriceLog(ov.querySelector('.cfg-body'),cat);
+  };
+  ov.refresh();
+  document.body.appendChild(ov);
+  document.body.style.overflow='hidden';
+}
+function fillPriceLog(body,cat){
+  const keys=cat&&new Set(articleKeys(cat));
+  const all=shownChanges(cat?priceLog.filter(e=>keys.has(e.article)):priceLog);
+  body.innerHTML=all.length?'':`<div class="cfg-hint">Aucun changement noté${cat?' pour cet article':''}. Chaque prix modifié apparaîtra ici.</div>`;
+  let day='';
+  for(const c of all.slice(0,SHOWN_MAX)){
+    const d=dayFmt.format(c.when);
+    if(d!==day){ day=d; const h=document.createElement('div'); h.className='cfg-tierhd'; h.textContent=d; body.appendChild(h); }
+    body.appendChild(changeRow(c,cat));
+  }
+  if(all.length>SHOWN_MAX){ const m=document.createElement('div'); m.className='cfg-hint'; m.textContent=`${SHOWN_MAX} derniers changements sur ${all.length}.`; body.appendChild(m); }
+}
+function changeRow(c,cat){
+  const now=cat||S.catalog.find(x=>articleKeys(x).includes(c.article));
+  const row=document.createElement(cat||!now?'div':'button'); row.className='log-row';
+  const ratio=changeRatio(c);
+  const what=c.new==null?`${unitPrice(c.old,c.oldUnit)} → effacé`
+    :c.old==null?`noté ${unitPrice(c.new,c.unit)}`:`${unitPrice(c.old,c.oldUnit)} → ${unitPrice(c.new,c.unit)}`;
+  row.innerHTML=`<span class="nm">${cat?'':`<span class="t">${esc(now?now.n:c.name)}</span>`}
+      <span class="note">${timeFmt.format(c.when)}${c.device===DEVICE_ID?'':' · autre appareil'}${now?'':' · article supprimé'}</span></span>
+    <span class="log-what tnum">${what}</span>
+    <span class="log-pct tnum${ratio>0?' up':ratio<0?' down':''}">${ratio==null?'':pctFmt.format(ratio)}</span>`;
+  if(!cat&&now) row.onclick=()=>openPriceLog(now);
+  return row;
+}
+function refreshPriceLogPages(){ document.querySelectorAll('.log-ov').forEach(ov=>ov.refresh()); }
+
 /* ---------- inline edits ---------- */
+const priceText=p=>p==null?'':String(p).replace('.',',');
 function editPrice(l,span){
   const box=document.createElement('span'); box.className='inlineprice';
-  const inp=document.createElement('input'); inp.type='text'; inp.inputMode='decimal';
-  inp.value=l.p==null?'':String(l.p).replace('.',',');
+  const inp=document.createElement('input'); inp.type='text'; inp.inputMode='decimal'; inp.setAttribute('aria-label','Prix');
   const eurS=document.createElement('span'); eurS.textContent='€'; eurS.style.color='var(--ink-faint)'; eurS.style.fontSize='.85rem';
+  draftField(inp,'price:'+l.id,priceText(l.p),text=>{ const v=parseNum(text);
+    const c=S.catalog.find(c=>c.id===l.catId); if(c) setPrice(c,v,l.unit); else l.p=v; save(); },render);
   box.append(inp,eurS); span.replaceWith(box); inp.focus(); inp.select();
-  const commit=()=>{const v=parseNum(inp.value); l.p=(v==null?null:v);
-    const c=S.catalog.find(c=>c.id===l.catId); if(c) c.p=l.p; save(); render();};
-  inp.onblur=commit;
-  inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault(); inp.blur();} if(e.key==='Escape'){render();}};
 }
 function editQty(l,btn){
-  const inp=document.createElement('input'); inp.className='q'; inp.type='text'; inp.inputMode='decimal';
-  inp.value=fmtQty(l.qty); inp.style.width='44px';
+  const inp=document.createElement('input'); inp.className='q'; inp.type='text'; inp.inputMode='decimal'; inp.setAttribute('aria-label','Quantité');
+  inp.style.width='44px';
+  draftField(inp,'qty:'+l.id,fmtQty(l.qty),text=>{ const v=parseNum(text); if(v==null||v<=0){removeLine(l);} else {l.qty=round(v);} save(); },render);
   btn.replaceWith(inp); inp.focus(); inp.select();
-  const commit=()=>{let v=parseNum(inp.value); if(v==null||v<=0){removeLine(l);} else {l.qty=round(v);} save(); render();};
-  inp.onblur=commit;
-  inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault(); inp.blur();} if(e.key==='Escape'){render();}};
 }
 
 /* ---------- list ops ---------- */
 function toggleUnit(l){
-  l.unit=isKg(l)?'pce':'kg';
-  const c=S.catalog.find(c=>c.id===l.catId); if(c) c.unit=l.unit;  // remember for next time
+  const unit=isKg(l)?'pce':'kg';
+  const c=S.catalog.find(c=>c.id===l.catId); if(c) setPrice(c,c.p,unit); else l.unit=unit;
   save(); render();
 }
 function removeLine(l){S.list=S.list.filter(x=>x!==l);}
@@ -738,8 +963,9 @@ function addToList(cat){
   return l;
 }
 function createItem(name,price){
-  const cat={id:newId(),n:name.trim(),p:(price==null?null:price),note:'',unit:'pce',uses:0,last:0,tier:'mid'};
-  S.catalog.unshift(cat);
+  const cat={id:newId(),n:name.trim(),p:null,note:'',unit:'pce',uses:0,last:0,tier:'mid'};
+  S.catalog.unshift(cat); giveKeys(S.catalog);
+  setPrice(cat,price,'pce');
   const l=addToList(cat);
   return l;
 }
@@ -761,6 +987,7 @@ function resHead(txt,fav){
 }
 function renderResults(){
   const qRaw=search.value.trim(), q=norm(qRaw);
+  setDraft('search',qRaw); if(!qRaw) setDraft('new-price','');
   sbox.classList.toggle('has',qRaw.length>0);
   if(!qRaw){ if(document.activeElement===search) renderBrowse(); else {results.classList.remove('show'); results.innerHTML='';} return; }
 
@@ -779,6 +1006,7 @@ function renderResults(){
     const pin=document.createElement('input'); pin.type='text'; pin.inputMode='decimal'; pin.placeholder='prix'; pin.setAttribute('aria-label','Prix');
     const eu=document.createElement('span'); eu.className='eur'; eu.textContent='€';
     mini.append(pin,eu);
+    pin.value=drafts['new-price']||''; pin.oninput=()=>setDraft('new-price',pin.value);
     pin.onclick=e=>e.stopPropagation();
     pin.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault(); doCreate(qRaw,pin.value);}};
     row.appendChild(mini);
@@ -862,7 +1090,7 @@ new IntersectionObserver(([e])=>{$('top').classList.toggle('stuck',!e.isIntersec
 
 /* ---------- export / import (JSON backup — the sync method) ---------- */
 function exportJSON(){
-  const blob=new Blob([JSON.stringify(S,null,1)],{type:'application/json'});
+  const blob=new Blob([JSON.stringify({...S,priceLog},null,1)],{type:'application/json'});
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');
   const d=new Date().toISOString().slice(0,10);
@@ -880,7 +1108,11 @@ function importJSON(){
         const j=JSON.parse(r.result);
         if(!j||!Array.isArray(j.catalog)) throw new Error('format');
         if(!confirm('Remplacer la liste et le catalogue actuels par le fichier importé ?')) return;
-        S=migrate(j); save(); render();
+        const before=S.catalog;
+        S=migrate(j);
+        const events=priceDifferences(before,S.catalog,Date.now(),DEVICE_ID,true);
+        addToLog(events); pushPriceEvents(events);
+        save(); render();
         alert('Importé : '+j.catalog.length+' articles.');
       }catch(e){ alert('Fichier invalide : '+e.message); }
     };
@@ -891,11 +1123,12 @@ function importJSON(){
 
 /* ---------- utils ---------- */
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function round(n){return Math.round(n*1000)/1000;}
 function fmtQty(q){return Number.isInteger(q)?String(q):String(q).replace('.',',');}
 
-/* ---------- Firebase catalog sync (two-way, catalog only; last-write-wins) ----------
+/* ---------- Firebase catalog sync (two-way, catalog only; merged with what was edited here) ----------
    Catalog (item defs) syncs Mac<->phone via Firestore doc catalogs/main.
+   Price events sync via catalogs/priceLog, added with arrayUnion: two devices offline then back lose
+   and double nothing. `priceLog:1` in catalogs/main = written by a version that logs its own changes.
    List (S.list) stays per-device. SDK loaded dynamically + gated to the real
    deploy origin so jsdom tests (example.org) never touch the network. App works
    offline from localStorage regardless — sync is a pure enhancement. */
@@ -910,9 +1143,18 @@ const firebaseConfig={
 const DEVICE_ID=(()=>{try{let d=localStorage.getItem('courses_device');
   if(!d){d=Math.random().toString(36).slice(2)+Date.now().toString(36); localStorage.setItem('courses_device',d);}
   return d;}catch(e){return 'dev';}})();
-let syncCatRef=null, syncReady=false, applyingRemote=false, pushTimer=null;
+let syncCatRef=null, syncLogRef=null, syncReady=false, catalogRead=false, applyingRemote=false, pushTimer=null, logRefused=false;
 let lastCatalogJson=JSON.stringify(S.catalog);   // to detect catalog-only changes in save()
-let lastKnownTs=0;                                // newest updatedAt seen or written (echo/LWW guard)
+let lastRead='', sending='', lastReadTs=0;        // which catalog was last read or written / is being written
+const writeId=d=>(d.updatedAt||0)+'|'+d.updatedBy;  // two devices can write in the same millisecond
+// last catalog both devices had: what differs from it was edited here. exchanged=false → taken from this device alone
+const BASE_LS='courses_sync_base';
+let syncBase=null; try{syncBase=JSON.parse(localStorage.getItem(BASE_LS));}catch(e){}
+function setSyncBase(items,exchanged){
+  const json=JSON.stringify({items,exchanged}); syncBase=JSON.parse(json);
+  try{localStorage.setItem(BASE_LS,json);}catch(e){}
+}
+if(!syncBase) setSyncBase(S.catalog,false);
 
 function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');
   s.src=src; s.onload=res; s.onerror=()=>rej(new Error('load '+src)); document.head.appendChild(s);});}
@@ -926,58 +1168,120 @@ async function initSync(){
     await loadScript(B+'firebase-firestore-compat.js');
     firebase.initializeApp(firebaseConfig);
     syncCatRef=firebase.firestore().collection('catalogs').doc('main');
+    syncLogRef=firebase.firestore().collection('catalogs').doc('priceLog');
     await firebase.auth().signInAnonymously();
     syncReady=true;
-    syncCatRef.onSnapshot(applyRemoteCatalog, e=>console.warn('[sync] snapshot',e));
+    syncLogRef.onSnapshot(s=>whenNotTyping('log',()=>applyRemoteLog(s)), e=>console.warn('[sync] log snapshot',e));
+    syncCatRef.onSnapshot(s=>whenNotTyping('catalog',()=>applyRemoteCatalog(s)), e=>console.warn('[sync] snapshot',e));
   }catch(e){ console.warn('[sync] disabled:', (e&&e.message)||e); }
+}
+
+// received data waits while a name, price or quantity is being typed: applying it re-renders the field away
+const waiting=new Map();
+const isTyping=()=>{const a=document.activeElement; return !!a&&a.matches('.inlineprice input,input.q,.cfg-name,.cfg-price,.pricemini input');};
+function leaveField(){ if(isTyping()) document.activeElement.blur(); }   // some phones keep the focus when a button is tapped
+function whenNotTyping(id,apply){ if(isTyping()) waiting.set(id,apply); else apply(); }
+document.addEventListener('focusout',()=>setTimeout(()=>{
+  if(isTyping()) return;
+  const all=[...waiting.values()]; waiting.clear(); all.forEach(apply=>apply());
+},0));
+
+const nothingFromServer=snap=>!snap.data()&&!!(snap.metadata&&snap.metadata.fromCache);   // offline ≠ remote empty
+
+function applyRemoteLog(snap){
+  if(nothingFromServer(snap)) return;
+  const remote=(snap.data()||{}).events||[];
+  const theirs=new Set(remote.map(eventId)), ours=new Set(priceLog.map(eventId));
+  pushPriceEvents(priceLog.filter(e=>!theirs.has(eventId(e))));
+  const received=remote.filter(e=>!ours.has(eventId(e)));
+  if(!received.length) return;
+  addToLog(received);
+  if(applyLogToCatalog(S.catalog,priceLog)){
+    lastCatalogJson=JSON.stringify(S.catalog);                // the device that typed the price sends its catalog itself
+    reconcileList(); save(); renderAll();
+  }
+  else refreshPriceLogPages();
+}
+function pushPriceEvents(events){
+  if(!syncReady||logRefused||!events.length) return;
+  syncLogRef.set({events:firebase.firestore.FieldValue.arrayUnion(...events)},{merge:true})
+    .catch(e=>{logRefused=true; console.warn('[sync] log push',e);});   // refused → stop, retry at next start
 }
 
 function applyRemoteCatalog(snap){
   const d=snap.data();
+  if(nothingFromServer(snap)) return;
+  catalogRead=true;
   if(!d||!Array.isArray(d.items)){ pushCatalog(); return; }   // remote empty → seed from this device
-  const ts=d.updatedAt||0;
-  if(ts<=lastKnownTs) return;                                 // not newer (covers our own echo)
-  lastKnownTs=ts;
+  const ts=d.updatedAt||0, id=writeId(d);
+  if(id===lastRead) return;
+  lastRead=id; lastReadTs=ts;
+  if(id===sending){ setSyncBase(d.items,true); return; }    // our own
   applyingRemote=true;
-  S.catalog=d.items;
-  reconcileList();                                            // re-link list lines after catalog swap
+  let events=[];
+  if(!d.priceLog && syncBase.exchanged){                        // other device on the version without a log
+    giveKeys(d.items,S.catalog);
+    events=priceDifferences(S.catalog,d.items,ts,d.updatedBy||'?');
+    addToLog(events); pushPriceEvents(events);
+  }
+  const before=S.catalog, {catalog,changed,received}=catalogFromRemote(before,d.items,syncBase.items,priceLog);
+  S.catalog=catalog; setSyncBase(received,true);
+  S.nextId=Math.max(S.nextId,...catalog.map(c=>c.id+1));      // ids given by the other device are taken
+  reconcileList(before);                                      // re-link list lines after catalog swap
   lastCatalogJson=JSON.stringify(S.catalog);
-  save(); render();
+  save(); renderAll();
   applyingRemote=false;
+  if(changed||events.length) schedulePush();
+}
+function renderAll(){
+  render(); renderConfigBody(); refreshPriceLogPages();
+  if(results.classList.contains('show')) renderResults();
 }
 
-// remote catalog replaced local → relink list lines (id-spaces differ per device): by id, else by name
-function reconcileList(){
-  const byId=new Map(S.catalog.map(c=>[c.id,c]));
-  const byNorm=new Map(S.catalog.map(c=>[norm(c.n),c]));
+// catalog replaced → relink list lines: by article key, else by name, else by id (ids may differ per device)
+function reconcileList(before=S.catalog){
+  const keyOf=new Map(before.map(c=>[c.id,c.key]));
+  const byKey=new Map(S.catalog.flatMap(c=>articleKeys(c).map(k=>[k,c])));
+  const byNorm=new Map(S.catalog.map(c=>[norm(c.n),c])), byId=new Map(S.catalog.map(c=>[c.id,c]));
   for(const l of S.list){
-    let c=(l.catId!=null)?byId.get(l.catId):null;
-    if(!c) c=byNorm.get(norm(l.n));
+    const c=byKey.get(keyOf.get(l.catId))||byNorm.get(norm(l.n))||byId.get(l.catId);
     if(c){ l.catId=c.id; l.n=c.n; l.p=c.p; l.unit=c.unit; }
   }
 }
 
+// A transaction, so an unread catalog is never overwritten: it reaches applyRemoteCatalog, which merges and sends.
+// Offline it fails instead of queueing a stale catalog; nothing is lost meanwhile, syncBase tells what is unsent.
+const RETRY_MS=20000;
 function pushCatalog(){
-  if(!syncReady||!syncCatRef) return;
-  const ts=Date.now(); lastKnownTs=ts;
-  syncCatRef.set({items:S.catalog, updatedAt:ts, updatedBy:DEVICE_ID})
-    .catch(e=>console.warn('[sync] push',e));
+  if(!catalogRead) return;
+  if(waiting.has('catalog')){ schedulePush(); return; }
+  const doc={items:JSON.parse(JSON.stringify(S.catalog)), updatedAt:Math.max(Date.now(),lastReadTs+1), updatedBy:DEVICE_ID, priceLog:1};
+  const read=lastRead, id=sending=writeId(doc);
+  firebase.firestore().runTransaction(async t=>{
+    const d=(await t.get(syncCatRef)).data();
+    if(d && writeId(d)!==read) return false;
+    t.set(syncCatRef,doc);
+    return true;
+  }).then(sent=>{ if(sent && (lastRead===read||lastRead===id)){ lastRead=id; lastReadTs=doc.updatedAt; setSyncBase(doc.items,true); } },
+    e=>{ console.warn('[sync] push',e); schedulePush(RETRY_MS); });
 }
 
 // from save(): push only when catalog actually changed (skip list-only saves), debounced
 function syncOnSave(){
-  if(applyingRemote||!syncReady) return;
+  if(applyingRemote||!catalogRead) return;                    // nothing sent before the other device's catalog is read
   const j=JSON.stringify(S.catalog);
   if(j===lastCatalogJson) return;
   lastCatalogJson=j;
-  clearTimeout(pushTimer); pushTimer=setTimeout(pushCatalog,1200);
+  schedulePush();
 }
+function schedulePush(ms=1200){ clearTimeout(pushTimer); pushTimer=setTimeout(pushCatalog,ms); }
 
 /* ---------- boot ---------- */
-function render(){renderHeader(); renderList();}
+function render(){leaveField(); renderHeader(); renderList();}
 $('appVer').textContent='version '+APP_VERSION;
 applyTheme();
 render();
+restoreDrafts();
 initSync();
 
 /* ---------- service worker: offline after first load (needs https/localhost) ---------- */

@@ -1,0 +1,299 @@
+import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startWorld } from './fake-phones.mjs';
+
+let world, opened;
+before(async () => { world = await startWorld(); });
+after(() => world.stop());
+beforeEach(() => { world.store.docs.clear(); world.store.writes.length = 0; world.store.refuse = null; opened = []; });
+afterEach(async () => {
+  for (const p of opened) {
+    assert.deepEqual(p.errors, [], 'no script error');
+    assert.deepEqual(p.requests.filter(u => /firestore|identitytoolkit|gstatic/.test(u)), [], 'real Firebase never asked');
+    await p.close();
+  }
+});
+const phone = async opts => { const p = await world.phone(opts); opened.push(p); await p.open(); return p; };
+const nbsp = s => s.replace(/[\u00a0\u202f]/g, ' ');
+const total = async p => nbsp(await p.text('#total'));
+const shown = async p => (await p.texts('.log-ov:last-of-type .log-row')).map(nbsp);
+
+describe('list and allowance', () => {
+  test('adding from the search and creating an article add up in the total', async () => {
+    const p = await phone();
+    await p.page.click('#search'); await p.page.keyboard.type('carottes'); await p.page.keyboard.press('Enter');
+    assert.equal(await total(p), '1,49 €');
+    await p.page.keyboard.type('Kéfir maison'); await p.page.click('.create .pricemini input');
+    await p.page.keyboard.type('3,50'); await p.page.keyboard.press('Enter');
+    assert.equal(await total(p), '4,99 €');
+    await p.chip('Kéfir maison');
+    assert.equal(await total(p), '8,49 €');
+    assert.equal(nbsp(await p.text('#remainTxt')), 'Reste 16,51 € avant le plafond');
+  });
+  test('in the shop only the basket counts, and going over the allowance is told', async () => {
+    const p = await phone(); p.answer = '10';
+    await p.chip('carottes'); await p.chip('deodorant'); await p.chip('lait');
+    await p.page.click('#mMagasin'); await p.page.click('#goalBtn');
+    assert.equal(await total(p), '0,00 €');
+    await p.tapIn('carottes', '.check'); await p.tapIn('deodorant', '.check');
+    assert.equal(await total(p), '9,98 €');
+    await p.tapIn('lait', '.check');
+    assert.equal(nbsp(await p.text('#remainTxt')), 'Dépassement 1,27 €');
+    assert.ok(await p.page.$('#total.over'));
+  });
+  test('kg articles count by 100 g', async () => {
+    const p = await phone();
+    await p.chip('tomates'); await p.tapIn('tomates', '[data-unit]');
+    await p.tapIn('tomates', '.stepper button:last-child');
+    assert.equal(await total(p), '9,90 €');
+  });
+});
+
+describe('price log', () => {
+  test('a price changed on the list shows old → new and percent, everywhere', async () => {
+    const p = await phone();
+    await p.chip('carottes'); await p.setPrice('carottes', '1,64');
+    assert.equal(await total(p), '1,64 €');
+    await p.openPrices();
+    const [line] = await shown(p);
+    assert.match(line, /^carottes \d\d:\d\d 1,49 € → 1,64 € \+10,1 %$/);
+    await p.page.click('.log-row');
+    assert.equal(await p.text('.log-ov:last-of-type .cfg-title'), 'carottes');
+    assert.equal(nbsp(await p.text('.log-ov:last-of-type .log-now')), '1,64 €');
+    assert.match((await shown(p))[0], /1,49 € → 1,64 € \+10,1 %$/);
+    await p.back(); await p.back();
+    assert.equal(await p.page.$('.cfg-ov'), null);
+  });
+  test('config page: price, unit, name, new article, history button', async () => {
+    const p = await phone();
+    await p.chip('lait'); await p.page.click('#openCfg');
+    let row = await p.cfg('lait');
+    await (await row.$('.cfg-price')).click(); await p.typeOver('1,35'); await p.page.keyboard.press('Enter');
+    await p.clock(60);
+    await (await row.$('.cfg-unit')).click();
+    await (await row.$('.cfg-name')).click(); await p.typeOver('lait entier'); await p.page.keyboard.press('Enter');
+    await (await row.$('.cfg-hist')).click();
+    assert.equal(await p.text('.log-ov .cfg-title'), 'lait entier');
+    const lines = await shown(p);
+    assert.match(lines[0], /1,35 € → 1,35 €\/kg$/); assert.match(lines[1], /1,29 € → 1,35 € \+4,7 %$/);
+    await p.back();
+    await p.page.click('#cfgAdd');
+    const fresh = await p.cfg('');
+    await (await fresh.$('.cfg-price')).click(); await p.page.keyboard.type('5');
+    await (await fresh.$('.cfg-name')).click(); await p.page.keyboard.type('miel'); await p.page.keyboard.press('Enter');
+    await p.back();
+    assert.equal(await p.price('miel'), 5);
+    assert.equal((await p.state()).list[0].n, 'lait entier');
+    await p.openPrices();
+    assert.match((await shown(p))[0], /^miel .* noté 5,00 €$/);
+  });
+  test('a typo corrected at once shows as one change; Escape changes nothing', async () => {
+    const p = await phone();
+    await p.chip('lait'); await p.setPrice('lait', '139'); await p.setPrice('lait', '1,39');
+    await p.tapIn('lait', '[data-price]'); await p.typeOver('77'); await p.page.keyboard.press('Escape');
+    assert.equal(await p.price('lait'), 1.39);
+    await p.openPrices();
+    const lines = await shown(p);
+    assert.equal(lines.length, 1); assert.match(lines[0], /1,29 € → 1,39 €/);
+    assert.equal((await p.log()).length, 2);
+  });
+  test('a deleted article keeps its line in the log', async () => {
+    const p = await phone();
+    await p.chip('lait'); await p.setPrice('lait', '2');
+    await p.page.click('#openCfg'); await (await (await p.cfg('lait')).$('.cfg-del')).click(); await p.back();
+    await p.openPrices();
+    assert.match((await shown(p))[0], /^lait .*article supprimé/);
+  });
+  test('works without network after the first visit', async () => {
+    const p = await phone();
+    await p.page.evaluate(() => navigator.serviceWorker.ready); await p.reload();
+    world.setServerUp(false);
+    try {
+      p.goOffline(); await p.reload();
+      await p.chip('lait'); await p.setPrice('lait', '2'); await p.reload();
+      await p.openPrices();
+      assert.match((await shown(p))[0], /1,29 € → 2,00 €/);
+    } finally { world.setServerUp(true); }
+  });
+  test('export then import: log joined, prices replaced and logged', async () => {
+    const p = await phone(); const dir = mkdtempSync(join(tmpdir(), 'courses-'));
+    await p.chip('lait'); await p.setPrice('lait', '2');
+    const cdp = await p.page.createCDPSession();
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir, browserContextId: p.page.browserContext().id });
+    await p.page.evaluate(() => [...document.querySelectorAll('.tools button')][0].click()); await p.settle(500);
+    const file = join(dir, readdirSync(dir)[0]);
+    assert.equal(JSON.parse(readFileSync(file)).priceLog.length, 1);
+    await p.clock(60); await p.setPrice('lait', '3');
+    const [chooser] = await Promise.all([p.page.waitForFileChooser(), p.page.evaluate(() => [...document.querySelectorAll('.tools button')][1].click())]);
+    await chooser.accept([file]); await p.settle(300);
+    assert.equal(await p.price('lait'), 2);
+    assert.equal((await p.state()).priceLog, undefined);
+    assert.deepEqual((await p.log()).map(e => e.new), [2, 3, 2]);
+  });
+});
+
+describe('typed text survives a reload', () => {
+  test('price on the list: still there, then saved on leaving the field', async () => {
+    const p = await phone(); await p.chip('lait');
+    await p.tapIn('lait', '[data-price]'); await p.typeOver('4,5'); await p.reload();
+    assert.equal(await p.value('.inlineprice input'), '4,5');
+    assert.equal(await p.price('lait'), 1.29);
+    await p.page.click('.brand'); await p.settle();
+    assert.equal(await p.price('lait'), 4.5);
+    await p.reload(); assert.equal(await p.page.$('.inlineprice'), null);
+  });
+  test('quantity', async () => {
+    const p = await phone(); await p.chip('lait');
+    await p.tapIn('lait', '.q'); await p.typeOver('12'); await p.reload();
+    assert.equal(await p.value('input.q'), '12');
+    await p.page.keyboard.press('Enter'); assert.equal((await p.state()).list[0].qty, 12);
+  });
+  test('config page name and price', async () => {
+    const p = await phone();
+    for (const [field, text, read] of [['.cfg-price', '7,2', c => c.p], ['.cfg-name', 'lait cru', c => c.n]]) {
+      await p.page.click('#openCfg');
+      await (await (await p.cfg('lait')).$(field)).click(); await p.typeOver(text); await p.reload();
+      assert.equal(await p.page.evaluate(() => document.activeElement.value), text);
+      await p.back();
+      assert.equal(String(read((await p.state()).catalog.find(c => c.key === 'lait'))).replace('.', ','), text);
+    }
+  });
+  test('article being created, with its price', async () => {
+    const p = await phone();
+    await p.page.click('#search'); await p.page.keyboard.type('Kombucha'); await p.page.click('.create .pricemini input');
+    await p.page.keyboard.type('4,2'); await p.reload();
+    assert.equal(await p.value('#search'), 'Kombucha'); assert.equal(await p.value('.create .pricemini input'), '4,2');
+    await p.page.click('.create .mk'); assert.equal(await p.price('Kombucha'), 4.2);
+    await p.reload(); assert.equal(await p.value('#search'), '');
+  });
+});
+
+describe('sync between two devices (fake Firestore)', () => {
+  const pair = async () => { const a = await phone(); await a.settle(300); const b = await phone(); await b.settle(300); return [a, b]; };
+
+  test('a price and its log line reach the other device', async () => {
+    const [a, b] = await pair();
+    await a.chip('lait'); await b.chip('lait'); await a.setPrice('lait', '1,5'); await a.afterPush();
+    assert.equal(await b.price('lait'), 1.5); assert.equal(await total(b), '1,50 €');
+    await b.openPrices(); assert.match((await shown(b))[0], /^lait \d\d:\d\d · autre appareil 1,29 € → 1,50 €/);
+  });
+  test('both offline, both reloaded, then online: no price, article or event lost or doubled', async () => {
+    const [a, b] = await pair();
+    a.goOffline(); b.goOffline(); await a.reload(); await b.reload();
+    await a.chip('lait'); await a.setPrice('lait', '2');
+    await a.page.click('#search'); await a.page.keyboard.type('Kéfir'); await a.page.click('.create .pricemini input'); await a.page.keyboard.type('3'); await a.page.keyboard.press('Enter');
+    await b.clock(30); await b.chip('riz'); await b.setPrice('riz', '6'); await b.chip('lait'); await b.setPrice('lait', '2,2');
+    await b.page.click('#search'); await b.page.keyboard.type('Tofu'); await b.page.click('.create .pricemini input'); await b.page.keyboard.type('4'); await b.page.keyboard.press('Enter');
+    await a.reload(); await b.reload();                      // app closed in between: nothing kept in memory
+    await a.goOnline(); await a.afterPush(); await b.goOnline(); await b.afterPush(); await a.afterPush();
+    for (const p of [a, b]) {
+      assert.deepEqual([await p.price('lait'), await p.price('riz'), await p.price('Kéfir'), await p.price('Tofu')], [2.2, 6, 3, 4]);
+      assert.deepEqual((await p.log()).map(e => [e.article, e.new]), [['lait', 2], ['kefir', 3], ['riz', 6], ['lait', 2.2], ['tofu', 4]]);
+      const { catalog, list } = await p.state();
+      assert.equal(new Set(catalog.map(c => c.id)).size, catalog.length, 'no shared id');
+      assert.deepEqual(catalog, world.store.docs.get('main').items, 'everything sent');
+      for (const l of list) assert.equal(catalog.find(c => c.id === l.catId).n, l.n);
+    }
+    assert.equal(world.store.docs.get('priceLog').events.length, 5);
+  });
+  test('data received while a price is being typed waits, then both are kept', async () => {
+    const [a, b] = await pair();
+    await b.chip('lait'); await b.tapIn('lait', '[data-price]'); await b.typeOver('1,');
+    await a.chip('riz'); await a.setPrice('riz', '9'); await a.afterPush();
+    assert.equal(await b.value('.inlineprice input'), '1,');
+    await b.page.keyboard.type('99'); await b.page.keyboard.press('Enter'); await b.afterPush();
+    for (const p of [a, b]) assert.deepEqual([await p.price('lait'), await p.price('riz')], [1.99, 9]);
+  });
+  test('config page left open: a price typed after data came in is saved', async () => {
+    const [a, b] = await pair();
+    await b.page.click('#openCfg');
+    await a.chip('riz'); await a.setPrice('riz', '9'); await a.afterPush();
+    await (await (await b.cfg('lait')).$('.cfg-price')).click(); await b.typeOver('1,7'); await b.page.keyboard.press('Enter'); await b.afterPush();
+    assert.equal(await b.price('lait'), 1.7); assert.equal(await a.price('lait'), 1.7); assert.equal(await b.price('riz'), 9);
+  });
+  test('starting without network never sends this device\'s catalogue as if the store were empty', async () => {
+    const [a, b] = await pair();
+    b.goOffline(); await b.reload();
+    await a.chip('riz'); await a.afterPush();
+    const sent = world.store.docs.get('main').updatedAt;
+    await b.goOnline(); await b.afterPush();
+    assert.equal(world.store.docs.get('main').updatedAt, sent);
+  });
+  test('app left open through a network cut: neither device erases the other\'s work', async () => {
+    const [a, b] = await pair();
+    a.goOffline();
+    await a.chip('lait'); await a.setPrice('lait', '2');
+    await a.page.click('#openCfg'); await (await (await a.cfg('riz')).$('.cfg-name')).click(); await a.typeOver('riz rond'); await a.page.keyboard.press('Enter'); await a.back();
+    await a.afterPush();                                      // its send fails here
+    await b.page.click('#search'); await b.page.keyboard.type('Tofu'); await b.page.click('.create .pricemini input'); await b.page.keyboard.type('4'); await b.page.keyboard.press('Enter');
+    await b.afterPush(); await a.goOnline(); await a.afterPush(); await a.afterPush();
+    for (const p of [a, b]) assert.deepEqual([await p.price('lait'), await p.price('Tofu'), await p.price('riz rond')], [2, 4, 4.99]);
+  });
+  test('network cut with nothing new on the other side: sent by itself within 20 s', async () => {
+    const [a, b] = await pair();
+    a.goOffline(); await a.chip('lait'); await a.setPrice('lait', '2'); await a.afterPush();
+    await a.goOnline(); await a.settle(21000);
+    assert.equal(await b.price('lait'), 2);
+  });
+  test('both send at the same moment: both kept', async () => {
+    const [a, b] = await pair();
+    await Promise.all([a.chip('lait'), b.chip('riz')]);
+    await a.afterPush(); await b.afterPush(); await a.afterPush();
+    for (const p of [a, b]) { const c = (await p.state()).catalog; assert.deepEqual(['lait', 'riz'].map(n => c.find(x => x.n === n).uses), [1, 1]); }
+  });
+  test('log refused by the server: tried once, prices still sync', async () => {
+    const [a, b] = await pair(); world.store.refuse = 'priceLog';
+    await a.chip('lait'); await a.setPrice('lait', '1,5'); await a.setPrice('lait', '1,6'); await a.afterPush();
+    assert.equal(await b.price('lait'), 1.6); assert.equal((await a.log()).length, 2);
+    world.store.refuse = null; await a.reload(); await a.settle(300);
+    assert.equal(world.store.docs.get('priceLog').events.length, 2);
+  });
+});
+
+describe('with a device still on the version without a log', () => {
+  test('prices go both ways, its changes are logged here, nothing is undone', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    await p.chip('lait'); await p.setPrice('lait', '1,5'); await p.afterPush();
+    assert.equal(await old.price('lait'), 1.5);
+    for (const [text, value] of [['1,8', 1.8], ['1,9', 1.9]]) {
+      if (value === 1.8) await old.chip('lait');
+      await old.setPrice('lait', text); await old.afterPush(); await p.afterPush();
+      assert.equal(await p.price('lait'), value); assert.equal(await old.price('lait'), value);
+    }
+    assert.deepEqual((await p.log()).map(e => [e.old, e.new]), [[1.29, 1.5], [1.5, 1.8], [1.8, 1.9]]);
+  });
+  test('state saved by it opens here unchanged, and it opens state saved here', async () => {
+    const p = await phone(); await p.chip('lait'); await p.setPrice('lait', '2');
+    const saved = await p.page.evaluate(() => localStorage.courses_v2);
+    const old = await phone({ old: true, offline: true });
+    await old.page.evaluate(s => { localStorage.courses_v2 = s; }, saved); await old.reload();
+    assert.equal(await total(old), '2,00 €');
+    await old.setPrice('lait', '3');
+    const back = await phone({ offline: true });
+    await back.page.evaluate(s => { localStorage.courses_v2 = s; }, await old.page.evaluate(() => localStorage.courses_v2)); await back.reload();
+    assert.equal(await total(back), '3,00 €');
+  });
+});
+
+test('a tap is not slower with 5 years of log', async t => {
+  const p = await phone({ offline: true });
+  const tapTime = () => p.page.evaluate(() => {
+    const times = []; for (let i = 0; i < 60; i++) { const t = performance.now(); document.querySelector('.catchip').click(); times.push(performance.now() - t); }
+    return times.sort((a, b) => a - b)[30];
+  });
+  const empty = await tapTime();
+  await p.page.evaluate(() => {
+    const names = JSON.parse(localStorage.courses_v2).catalog.map(c => c.key), log = [];
+    for (let i = 0; i < 2800; i++) log.push({ article: names[i % names.length], name: names[i % names.length], old: 1, new: 1 + i / 1000, unit: 'pce', when: Date.now() - (2800 - i) * 5e7, device: 'x' });
+    localStorage.courses_price_log = JSON.stringify(log);
+  });
+  await p.reload();
+  const full = await tapTime();
+  const open = await p.page.evaluate(() => { const t = performance.now(); document.querySelector('#openLog').click(); document.body.offsetHeight; return performance.now() - t; });
+  t.diagnostic(`median tap ${empty.toFixed(1)} ms with no log, ${full.toFixed(1)} ms with 2800 events; log page opens in ${open.toFixed(0)} ms`);
+  assert.ok(full < empty * 1.5 + 2);
+});
