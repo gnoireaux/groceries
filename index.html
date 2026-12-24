@@ -538,6 +538,9 @@ function catalogFromRemote(local,remote,base,log){
     const r=theirs.get(ident(c)), b=both.get(ident(c));
     if(r&&b){                                         // field by field: edited here → ours, else theirs
       for(const f of EDITABLE) if(String(c[f])!==String(b[f]) && String(c[f])!==String(r[f])){ r[f]=c[f]; changed=true; }
+      // price or unit changed here without an event: same-name merge, or kg/pièce on an article without price
+      if((c.p!==b.p||c.unit!==b.unit) && (c.p!==r.p||c.unit!==r.unit) && (c.priceWhen||0)>=(r.priceWhen||0)){
+        r.p=c.p; r.unit=c.unit; if(c.priceWhen) r.priceWhen=c.priceWhen; changed=true; }
     }else if(!r&&!b){                                 // created here since
       changed=true;
       const same=c.key&&names.get(norm(c.n));         // …and on the other device: one article, both histories

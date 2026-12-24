@@ -214,6 +214,14 @@ describe('sync between two devices (fake Firestore)', () => {
     await (await (await b.cfg('lait')).$('.cfg-price')).click(); await b.typeOver('1,7'); await b.page.keyboard.press('Enter'); await b.afterPush();
     assert.equal(await b.price('lait'), 1.7); assert.equal(await a.price('lait'), 1.7); assert.equal(await b.price('riz'), 9);
   });
+  test('an article added again under an existing name keeps its price, on both devices', async () => {
+    const [a, b] = await pair();
+    await a.page.click('#openCfg'); await a.page.click('#cfgAdd');
+    await (await (await a.cfg('')).$('.cfg-name')).click(); await a.page.keyboard.type('lait'); await a.page.keyboard.press('Enter');
+    await a.back(); await a.afterPush();
+    await a.reload(); await a.settle(300); await a.afterPush();   // same names are merged at start
+    for (const p of [a, b]) assert.deepEqual((await p.state()).catalog.filter(c => c.n === 'lait').map(c => c.p), [1.29]);
+  });
   test('starting without network never sends this device\'s catalogue as if the store were empty', async () => {
     const [a, b] = await pair();
     b.goOffline(); await b.reload();

@@ -119,6 +119,16 @@ describe('two devices offline, then synced', () => {
     const { catalog: mine } = dedupCatalog({ catalog: [{ ...a }, { ...b }], list: [] });
     assert.equal(catalogFromRemote(mine, [a, b], [a, b], []).catalog.length, 1);
   });
+  test('a price taken over by merging same-name entries, never logged, survives the sync', () => {
+    const empty = article('lait', null, { id: 2, key: 'lait#2' }), priced = article('lait', 1.29), both = [empty, priced];
+    const { catalog: mine } = dedupCatalog({ catalog: structuredClone(both), list: [] });
+    const { catalog, changed } = catalogFromRemote(mine, structuredClone(both), both, []);
+    assert.deepEqual(catalog.map(c => c.p), [1.29]); assert.equal(changed, true);
+  });
+  test('kg ↔ pièce changed offline on an article without a price is kept', () => {
+    const both = article('sirop', null), mine = { ...both }; typed(mine, null, T0, 'phone', 'kg');
+    assert.equal(catalogFromRemote([mine], [{ ...both, uses: 1 }], [both], []).catalog[0].unit, 'kg');
+  });
 });
 
 describe('a device still on the version without a log', () => {
