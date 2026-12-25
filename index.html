@@ -474,14 +474,28 @@ const eventId=e=>e.when+'|'+e.device+'|'+e.article;
 // name-based, so two devices give the same article the same key without talking to each other
 function giveKeys(catalog,known=[]){
   const used=new Set(catalog.flatMap(articleKeys));
-  const byName=new Map(known.filter(c=>c.key).map(c=>[norm(c.n),c]));
+  const byKey=new Map(known.map(c=>[c.key,c])), byName=new Map(known.map(c=>[norm(c.n),c]));
+  const free=k=>k&&k.key&&!used.has(k.key)?k:null;
   for(const c of catalog){
     const name=norm(c.n); if(c.key||!name) continue;
-    const k=byName.get(name);
-    if(k && !used.has(k.key)){ c.key=k.key; if(k.oldKeys) c.oldKeys=k.oldKeys; }
+    const k=free(byKey.get(name))||free(byName.get(name));   // its first name, even if renamed since; else its name now
+    if(k){ c.key=k.key; if(k.oldKeys) c.oldKeys=k.oldKeys; }
     else c.key=used.has(name)?name+'#'+c.id:name;
     used.add(c.key);
   }
+}
+// two devices on the version without a log can number two articles alike; a line keeps the article it names
+function separateIds(catalog,list=[]){
+  const used=new Set(); let next=Math.max(0,...catalog.map(c=>c.id),...list.map(l=>l.id))+1, changed=false;
+  for(const c of catalog){
+    if(used.has(c.id)){
+      const id=next++; changed=true;
+      for(const l of list) if(l.catId===c.id && norm(l.n)===norm(c.n)) l.catId=id;
+      c.id=id;
+    }
+    used.add(c.id);
+  }
+  return changed;
 }
 function mergeLogs(a,b){
   const byId=new Map();
@@ -522,9 +536,10 @@ function priceDifferences(before,after,now,device,evenIfOlder,log=[]){
     const unit=a.unit||'pce', seen=a.priceWhen||0, same=x=>x&&x.p===a.p&&x.unit===unit;
     let from=b, when=Math.max(seen,b.priceWhen||0);
     if(!evenIfOlder && seen<(b.priceWhen||0)){          // its author had not seen our price…
-      const events=log.filter(e=>articleKeys(b).includes(e.article)), known=priceAt(events,seen);
+      const events=log.filter(e=>articleKeys(b).includes(e.article));
       const sent=events.filter(e=>e.device===device&&e.when>=seen).at(-1);
-      if(!known||same(known)||(sent&&same({p:sent.new,unit:sent.unit}))) continue;   // …and typed none, or it is logged
+      const known=sent?{p:sent.new,unit:sent.unit}:priceAt(events,seen);             // the last price it typed or read
+      if(!known||same(known)) continue;                                              // …and typed none since
       if(now<b.priceWhen){ from=priceAt(events,now); when=seen; }                    // typed before ours
     }
     const prev={key:a.key,n:a.n,p:from.p,unit:from.unit,priceWhen:when};
@@ -540,8 +555,9 @@ function replacedPrices(local,remote,log,now,device){
   const byKey=new Map(local.flatMap(c=>articleKeys(c).map(k=>[k,c]))), events=[];
   for(const a of remote){
     const c=byKey.get(a.key), unit=a.unit||'pce';
-    if(!c || c.p==null || c.priceWhen || (c.p===a.p&&c.unit===unit)) continue;
-    if(log.some(e=>e.article===a.key&&(e.old===c.p||e.new===c.p))) continue;         // already in the log
+    if(!c || c.p==null || (c.p===a.p&&c.unit===unit)) continue;
+    if(c.priceWhen && c.priceWhen!==a.priceWhen) continue;     // a logged price, just older or newer than the store's
+    if(!c.priceWhen && log.some(e=>e.article===a.key&&(e.old===c.p||e.new===c.p))) continue;   // already in the log
     const e={article:a.key,name:a.n,old:c.p,new:a.p,unit,when:a.priceWhen?a.priceWhen+1:now,device};
     if(c.unit!==unit) e.oldUnit=c.unit;
     events.push(e);
@@ -559,6 +575,7 @@ function catalogFromRemote(local,remote,base,log,oldWriter=false){
   const mine=new Map(local.map(c=>[ident(c),c])), both=new Map(base.map(c=>[ident(c),c]));
   const catalog=received.filter(c=>mine.has(ident(c))||!both.has(ident(c))).map(c=>({...c}));   // deleted here → stays deleted
   let changed=catalog.length<received.length;
+  if(separateIds(catalog)) changed=true;
   const theirs=new Map(catalog.map(c=>[ident(c),c]));
   const ids=new Set(catalog.map(c=>c.id));
   let nextId=Math.max(0,...ids,...local.map(c=>c.id))+1;
@@ -569,15 +586,17 @@ function catalogFromRemote(local,remote,base,log,oldWriter=false){
       if(c.n!==r.n && (newer>0 || (newer===0 && c.n!==b.n))){ r.n=c.n; if(c.nameWhen) r.nameWhen=c.nameWhen; changed=true; }
       for(const f of EDITABLE) if(String(c[f])!==String(b[f]) && String(c[f])!==String(r[f])){ r[f]=c[f]; changed=true; }
       // price or unit changed here without an event: same-name merge, or kg/pièce on an article without price
-      if((c.p!==b.p||c.unit!==b.unit) && (c.p!==r.p||c.unit!==r.unit) && (c.priceWhen||0)>=(r.priceWhen||0)){
+      const logged=log.some(e=>e.when===c.priceWhen && e.new===c.p && e.unit===c.unit && articleKeys(c).includes(e.article));
+      if(!logged && (c.p!==b.p||c.unit!==b.unit) && (c.p!==r.p||c.unit!==r.unit) && (c.priceWhen||0)>=(r.priceWhen||0)){
         r.p=c.p; r.unit=c.unit; if(c.priceWhen) r.priceWhen=c.priceWhen; changed=true; }
     }
   }
   const names=new Map(catalog.map(c=>[norm(c.n),c]));  // after the renames above: a freed name is free
   for(const c of local){
     const r=theirs.get(ident(c)), b=both.get(ident(c));
-    // absent from an old version's catalogue: not read by it, unless it renamed it (then the id is still there)
-    const unread=!r&&b&&oldWriter&&(c.priceWhen||!received.some(x=>x.id===c.id));
+    // absent from an old version's catalogue: not read by it, unless it renamed it (then the id is still there);
+    // nameWhen: named here, so its key would have come back with a rename made there
+    const unread=!r&&b&&oldWriter&&(c.priceWhen||c.nameWhen||!received.some(x=>x.id===c.id));
     if((!r&&!b)||unread){                             // created here since
       changed=true;
       const same=c.key&&names.get(norm(c.n));         // …and on the other device: one article, both histories
@@ -656,7 +675,8 @@ function migrate(j){
   j.catalog.forEach(c=>{ if(!c.unit) c.unit='pce'; if(c.uses==null) c.uses=0; if(c.last==null) c.last=0;
     if(!c.tier) c.tier=(c.uses>0?'fav':'mid'); });   // seed Fréquents from prior use
   j.list.forEach(l=>{ if(!l.unit) l.unit='pce'; });
-  giveKeys(j.catalog);
+  giveKeys(j.catalog); separateIds(j.catalog,j.list);
+  j.nextId=Math.max(j.nextId||0,...j.catalog.map(c=>c.id+1),...j.list.map(l=>l.id+1));
   if(j.priceLog){ addToLog(j.priceLog); delete j.priceLog; }   // from an exported file
   return dedupCatalog(j);
 }
@@ -1013,7 +1033,7 @@ function addToList(cat){
   return l;
 }
 function createItem(name,price){
-  const cat={id:newId(),n:name.trim(),p:null,note:'',unit:'pce',uses:0,last:0,tier:'mid'};
+  const cat={id:newId(),n:name.trim(),nameWhen:Date.now(),p:null,note:'',unit:'pce',uses:0,last:0,tier:'mid'};
   S.catalog.unshift(cat); giveKeys(S.catalog);
   setPrice(cat,price,'pce');
   const l=addToList(cat);

@@ -334,6 +334,62 @@ describe('with a device still on the version without a log', () => {
     assert.equal(await p.price('Tofu'), 4); assert.equal(await other.price('Tofu'), 4);
     assert.deepEqual((await p.log()).map(e => [e.article, e.old, e.new]), [['lait', 1.5, 1.29]]);
   });
+  test('a price or unit typed there by mistake, sent, then put back: stays put back', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    await old.chip('lait'); await old.chip('tomates'); await old.afterPush();
+    await old.setPrice('lait', '12,9'); await old.tapIn('tomates', '[data-unit]'); await old.afterPush();
+    await old.setPrice('lait', '1,29'); await old.tapIn('tomates', '[data-unit]'); await old.afterPush();
+    await p.chip('riz'); await p.afterPush();
+    for (const x of [p, old]) {
+      assert.equal(await x.price('lait'), 1.29);
+      assert.equal((await x.state()).catalog.find(c => c.n === 'tomates').unit, 'pce');
+    }
+  });
+  test('a price typed there over a logged one stays when a third device opens', async () => {
+    const p = await phone(); await p.settle(300);
+    const old = await phone({ old: true }); await old.settle(300);
+    await p.chip('lait'); await p.setPrice('lait', '2'); await p.afterPush(); p.goOffline();
+    await old.chip('lait'); await old.setPrice('lait', '3'); await old.afterPush();
+    const third = await phone(); await third.settle(300); await third.afterPush();
+    for (const x of [third, old]) assert.equal(await x.price('lait'), 3);
+  });
+  test('update after a price typed offline over a logged one: the replaced price is in the log', async () => {
+    const p = await phone(); await p.settle(300);
+    const old = await phone({ old: true }); await old.settle(300);
+    await p.chip('lait'); await p.setPrice('lait', '2'); await p.afterPush();
+    old.goOffline(); await old.chip('lait'); await old.setPrice('lait', '3');
+    old.online = true; await old.page.goto(world.origin + '/'); await old.settle(300); await old.afterPush();
+    for (const x of [p, old]) assert.deepEqual((await x.log()).map(e => [e.old, e.new]), [[1.29, 2], [3, 2]]);
+  });
+  test('it was offline since before this version: a renamed article and the new one under its freed name both stay', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    old.goOffline(); await old.chip('lait'); await old.setPrice('lait', '1,5');
+    await p.rename('riz', 'riz rond'); await p.create('riz', '2,2'); await p.afterPush();
+    await old.goOnline(); await old.afterPush(); await p.afterPush();
+    for (const x of [p, old]) assert.deepEqual([await x.price('riz rond'), await x.price('riz'), await x.price('lait')], [4.99, 2.2, 1.5]);
+  });
+  test('it numbered an article like one created here without a price: both stay', async () => {
+    const old = await phone({ old: true }); await old.settle(300);
+    const p = await phone(); await p.settle(300);
+    old.goOffline(); await old.create('Tofu', '4'); await p.create('Kéfir', ''); await p.afterPush();
+    const id = async (x, n) => (await x.state()).catalog.find(c => c.n === n)?.id;
+    assert.equal(await id(old, 'Tofu'), await id(p, 'Kéfir'));  // the situation tested
+    await old.goOnline(); await old.afterPush(); await p.afterPush();
+    for (const x of [p, old]) assert.ok(await id(x, 'Tofu') && await id(x, 'Kéfir'));
+  });
+  test('two articles it numbered alike are told apart after the update', async () => {
+    const a = await phone({ old: true }), b = await phone({ old: true }); await a.settle(300);
+    await a.create('Kéfir', '3'); await a.afterPush(); await b.create('Tofu', '4'); await b.afterPush();
+    const ids = (await a.state()).catalog.filter(c => ['Kéfir', 'Tofu'].includes(c.n)).map(c => c.id);
+    assert.equal(ids[0], ids[1]);                              // the situation tested
+    await a.page.goto(world.origin + '/'); await a.settle(300);
+    await a.setPrice('Kéfir', '9'); await a.page.click('#openCfg'); await (await (await a.cfg('Tofu')).$('.cfg-del')).click(); await a.back();
+    await a.afterPush();
+    const later = await phone(); await later.settle(300);
+    for (const x of [a, later]) assert.deepEqual([await x.price('Kéfir'), await x.price('Tofu')], [9, undefined]);
+  });
   test('a first visit takes the store as it is: no example article added, nothing logged', async () => {
     const a = await phone(); await a.settle(300);
     await a.page.click('#openCfg'); await (await (await a.cfg('PQ')).$('.cfg-del')).click(); await a.back();

@@ -138,5 +138,9 @@ export async function startWorld() {
   }
 
   return { store, phone, origin, setServerUp: up => { serverUp = up; },
-    stop: async () => { await browser.close(); server.closeAllConnections(); server.close(); } };
+    stop: async () => {
+      const { stdout, stderr } = browser.process();
+      await browser.close(); server.closeAllConnections(); server.close();
+      stdout?.destroy(); stderr?.destroy();                    // Google's updater, started by Chrome, keeps them open for minutes
+    } };
 }
