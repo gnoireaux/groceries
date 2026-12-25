@@ -678,7 +678,7 @@ function migrate(j){
   giveKeys(j.catalog); separateIds(j.catalog,j.list);
   j.nextId=Math.max(j.nextId||0,...j.catalog.map(c=>c.id+1),...j.list.map(l=>l.id+1));
   if(j.priceLog){ addToLog(j.priceLog); delete j.priceLog; }   // from an exported file
-  return dedupCatalog(j);
+  return j;
 }
 function store(){try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){}}
 function save(){store(); try{syncOnSave();}catch(e){}}
@@ -891,7 +891,7 @@ function openConfig(){
   ov.querySelector('#cfgAdd').onclick=()=>{
     const cat={id:newId(),n:'',p:null,note:'',unit:'pce',uses:0,last:0,tier:'mid'};
     S.catalog.unshift(cat); save(); renderConfigBody();
-    const inp=document.querySelector('#cfgBody .cfg-name'); if(inp) inp.focus();
+    const inp=document.querySelector(`#cfgBody [data-id="${cat.id}"] .cfg-name`); if(inp) inp.focus();
   };
   renderConfigBody();
 }
@@ -1179,7 +1179,7 @@ function importJSON(){
         if(!j||!Array.isArray(j.catalog)) throw new Error('format');
         if(!confirm('Remplacer la liste et le catalogue actuels par le fichier importé ?')) return;
         const before=S.catalog;
-        S={...migrate(j),syncBase:S.syncBase};
+        S={...dedupCatalog(migrate(j)),syncBase:S.syncBase};
         for(const c of S.catalog){ const b=before.find(x=>x.key===c.key); if(b&&b.n!==c.n) c.nameWhen=Date.now(); }   // the file's name wins
         const events=priceDifferences(before,S.catalog,Date.now(),DEVICE_ID,true);
         addToLog(events); pushPriceEvents(events);
@@ -1216,6 +1216,7 @@ const DEVICE_ID=(()=>{try{let d=localStorage.getItem('courses_device');
   return d;}catch(e){return 'dev';}})();
 let syncCatRef=null, syncLogRef=null, syncReady=false, catalogRead=false, applyingRemote=false, pushTimer=null, logRefused=false;
 let lastCatalogJson=JSON.stringify(S.catalog);   // to detect catalog-only changes in save()
+let sameNamesMerged=false;   // only after a read: merged in an older copy, an article since corrected or deleted elsewhere would go everywhere
 let lastRead='', sending='', lastReadTs=0;        // which catalog was last read or written / is being written
 const writeId=d=>(d.updatedAt||0)+'|'+d.updatedBy;  // two devices can write in the same millisecond
 function setSyncBase(items){ S.syncBase={items:copy(items),exchanged:true}; }
@@ -1288,10 +1289,14 @@ function applyRemoteCatalog(snap){
   else if(!d.priceLog && S.syncBase.exchanged) events=priceDifferences(S.catalog,d.items,ts,d.updatedBy||'?',false,priceLog);
   addToLog(events); pushPriceEvents(events);
   const before=S.catalog, oldWriter=!d.priceLog&&!!S.syncBase.exchanged;
-  const {catalog,changed,received}=catalogFromRemote(before,d.items,S.syncBase.items,priceLog,oldWriter);
+  let {catalog,changed,received}=catalogFromRemote(before,d.items,S.syncBase.items,priceLog,oldWriter);
   S.catalog=catalog; setSyncBase(received);
   S.nextId=Math.max(S.nextId,...catalog.map(c=>c.id+1));      // ids given by the other device are taken
   reconcileList(before);                                      // re-link list lines after catalog swap
+  if(!sameNamesMerged){                                       // once per start, never while a name is being corrected here
+    sameNamesMerged=true; const n=S.catalog.length;
+    dedupCatalog(S); if(S.catalog.length<n){ changed=true; reconcileList(); }
+  }
   lastCatalogJson=JSON.stringify(S.catalog);
   save(); renderAll();
   applyingRemote=false;

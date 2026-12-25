@@ -90,6 +90,11 @@ describe('price log', () => {
     await p.openPrices();
     assert.match((await shown(p))[0], /^miel .* noté 5,00 €$/);
   });
+  test('+ Article puts the cursor in the new article, even with favourites above it', async () => {
+    const p = await phone({ offline: true }); await p.chip('lait');
+    await p.page.click('#openCfg'); await p.page.click('#cfgAdd'); await p.page.keyboard.type('Kéfir'); await p.page.keyboard.press('Enter'); await p.back();
+    assert.ok((await p.state()).catalog.some(c => c.n === 'Kéfir')); assert.equal(await p.price('lait'), 1.29);
+  });
   test('a typo corrected at once shows as one change; Escape changes nothing', async () => {
     const p = await phone();
     await p.chip('lait'); await p.setPrice('lait', '139'); await p.setPrice('lait', '1,39');
@@ -221,6 +226,24 @@ describe('sync between two devices (fake Firestore)', () => {
     await a.back(); await a.afterPush();
     await a.reload(); await a.settle(300); await a.afterPush();   // same names are merged at start
     for (const p of [a, b]) assert.deepEqual((await p.state()).catalog.filter(c => c.n === 'lait').map(c => c.p), [1.29]);
+  });
+  test('name entered twice then the extra article deleted, seen meanwhile by the other device: the article stays', async () => {
+    const [a, b] = await pair();
+    await a.page.click('#openCfg'); await a.page.click('#cfgAdd'); await a.page.keyboard.type('lait'); await a.page.keyboard.press('Enter'); await a.afterPush();
+    b.goOffline();
+    await a.page.evaluate(() => [...document.querySelectorAll('.cfg-row')].find(r => r.querySelector('.cfg-name').value === 'lait' && !r.querySelector('.cfg-price').value).querySelector('.cfg-del').click());
+    await a.back(); await a.afterPush();
+    b.online = true; await b.reload(); await b.settle(300); await b.afterPush();
+    for (const p of [a, b]) assert.deepEqual((await p.state()).catalog.filter(c => c.n === 'lait').map(c => c.p), [1.29]);
+  });
+  test('renamed onto an existing name then back, seen meanwhile by the other device: both articles and prices stay', async () => {
+    const [a, b] = await pair();
+    await a.rename('riz', 'lait'); await a.afterPush(); b.goOffline();
+    await a.page.click('#openCfg');
+    await a.page.evaluate(() => [...document.querySelectorAll('.cfg-row')].find(r => r.querySelector('.cfg-name').value === 'lait' && r.querySelector('.cfg-price').value === '4,99').querySelector('.cfg-name').focus());
+    await a.typeOver('riz'); await a.page.keyboard.press('Enter'); await a.back(); await a.afterPush();
+    b.online = true; await b.reload(); await b.settle(300); await b.afterPush();
+    for (const p of [a, b]) assert.deepEqual([await p.price('lait'), await p.price('riz')], [1.29, 4.99]);
   });
   test('renamed offline, then a new article under the freed name: two articles, two prices', async () => {
     const [a, b] = await pair();
@@ -378,6 +401,16 @@ describe('with a device still on the version without a log', () => {
     assert.equal(await id(old, 'Tofu'), await id(p, 'Kéfir'));  // the situation tested
     await old.goOnline(); await old.afterPush(); await p.afterPush();
     for (const x of [p, old]) assert.ok(await id(x, 'Tofu') && await id(x, 'Kéfir'));
+  });
+  test('an article it holds twice, once without a price, keeps its price through the update', async () => {
+    const old = await phone({ old: true }), other = await phone({ old: true }); await old.settle(300);
+    await old.rename('riz', 'lait'); await old.page.click('#openCfg');
+    await old.page.evaluate(() => { const i = [...document.querySelectorAll('.cfg-row')].find(r => r.querySelector('.cfg-name').value === 'lait' && r.querySelector('.cfg-price').value !== '1,29').querySelector('.cfg-price'); i.focus(); i.select(); });
+    await old.page.keyboard.press('Backspace'); await old.page.keyboard.press('Enter'); await old.back(); await old.afterPush();
+    assert.deepEqual((await other.state()).catalog.filter(c => c.n === 'lait').map(c => c.p).sort(), [1.29, null]);   // the situation tested
+    for (const x of [old, other]) { await x.page.goto(world.origin + '/'); await x.settle(300); await x.afterPush(); }
+    await old.reload(); await old.settle(300); await old.afterPush();
+    for (const x of [old, other]) assert.deepEqual([(await x.state()).catalog.filter(c => c.n === 'lait').map(c => c.p), await x.log()], [[1.29], []]);
   });
   test('two articles it numbered alike are told apart after the update', async () => {
     const a = await phone({ old: true }), b = await phone({ old: true }); await a.settle(300);
