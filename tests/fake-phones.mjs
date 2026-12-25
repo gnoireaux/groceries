@@ -55,14 +55,19 @@ export async function startWorld() {
   async function phone({ old = false, offline = false, tabOf = null, sdk = true } = {}) {
     const context = tabOf ? tabOf.page.browserContext() : await browser.createBrowserContext();
     const page = await context.newPage();
-    const self = { page, online: !offline, errors: [], requests: [] };
+    const self = { page, online: !offline, errors: [], requests: [], lag: { up: 0, ack: 0 } };   // lag: ms a sent catalogue takes to the store, and its answer back
     page.on('pageerror', e => self.errors.push(e.message));
     page.on('request', r => self.requests.push(r.url()));
     page.on('dialog', d => d.accept(self.answer));
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }]);
     await page.exposeFunction('__write', (id, data, merge) => store.write(id, data, merge));
-    await page.exposeFunction('__commit', (id, data, seen) => versionOf(id) === seen && store.write(id, data, false));
+    await page.exposeFunction('__commit', async (id, data, seen) => {
+      await self.settle(self.lag.up);
+      const done = versionOf(id) === seen && store.write(id, data, false);
+      await self.settle(self.lag.ack);
+      return done;
+    });
     await page.exposeFunction('__version', versionOf);
     await page.exposeFunction('__read', id => docs.get(id) ?? null);
     await page.exposeFunction('__online', () => self.online);

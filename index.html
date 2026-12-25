@@ -341,7 +341,7 @@
 </div>
 
 <script>
-const APP_VERSION='2026-12-25 00:18';   // build stamp — bump on each deploy so phone can confirm it loaded latest
+const APP_VERSION='2026-12-25 02:05';   // build stamp — bump on each deploy so phone can confirm it loaded latest
 const SEED=[
 {n:'carottes',p:1.49,note:'sachet'},
 {n:'oranges table',p:2.79,note:''},
@@ -1219,7 +1219,7 @@ let lastCatalogJson=JSON.stringify(S.catalog);   // to detect catalog-only chang
 let sameNamesMerged=false;   // only after a read: merged in an older copy, an article since corrected or deleted elsewhere would go everywhere
 let lastRead='', sending='', lastReadTs=0;        // which catalog was last read or written / is being written
 const writeId=d=>(d.updatedAt||0)+'|'+d.updatedBy;  // two devices can write in the same millisecond
-function setSyncBase(items){ S.syncBase={items:copy(items),exchanged:true}; }
+function setSyncBase(items,id){ S.syncBase={items:copy(items),exchanged:true,id}; }   // id: which catalog it is
 
 function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');
   s.src=src; s.onload=res; s.onerror=()=>rej(new Error('load '+src)); document.head.appendChild(s);});}
@@ -1261,7 +1261,8 @@ function applyRemoteLog(snap){
   const received=remote.filter(e=>!ours.has(eventId(e)));
   if(!received.length) return;
   addToLog(received);
-  if(applyLogToCatalog(S.catalog,priceLog)){
+  // just updated: a price typed offline before is compared with the catalogue first, which then applies the log
+  if(!S.syncBase.updated && applyLogToCatalog(S.catalog,priceLog)){
     lastCatalogJson=JSON.stringify(S.catalog);                // the device that typed the price sends its catalog itself
     reconcileList(); save(); renderAll();
   }
@@ -1281,16 +1282,16 @@ function applyRemoteCatalog(snap){
   const ts=d.updatedAt||0, id=writeId(d);
   if(id===lastRead) return;
   lastRead=id; lastReadTs=ts;
-  if(id===sending){ setSyncBase(d.items); store(); return; }    // our own
+  if(id===sending){ setSyncBase(d.items,id); store(); return; }    // our own
   applyingRemote=true;
   let events=[];
   giveKeys(d.items,S.catalog);
   if(S.syncBase.updated) events=replacedPrices(S.catalog,d.items,priceLog,ts,DEVICE_ID);
-  else if(!d.priceLog && S.syncBase.exchanged) events=priceDifferences(S.catalog,d.items,ts,d.updatedBy||'?',false,priceLog);
+  else if(!d.priceLog && S.syncBase.exchanged && S.syncBase.id!==id) events=priceDifferences(S.catalog,d.items,ts,d.updatedBy||'?',false,priceLog);
   addToLog(events); pushPriceEvents(events);
   const before=S.catalog, oldWriter=!d.priceLog&&!!S.syncBase.exchanged;
   let {catalog,changed,received}=catalogFromRemote(before,d.items,S.syncBase.items,priceLog,oldWriter);
-  S.catalog=catalog; setSyncBase(received);
+  S.catalog=catalog; setSyncBase(received,id);
   S.nextId=Math.max(S.nextId,...catalog.map(c=>c.id+1));      // ids given by the other device are taken
   reconcileList(before);                                      // re-link list lines after catalog swap
   if(!sameNamesMerged){                                       // once per start, never while a name is being corrected here
@@ -1321,9 +1322,12 @@ function reconcileList(before=S.catalog){
 // A transaction, so an unread catalog is never overwritten: it reaches applyRemoteCatalog, which merges and sends.
 // Offline it fails instead of queueing a stale catalog; nothing is lost meanwhile, S.syncBase tells what is unsent.
 const RETRY_MS=20000;
+// One send at a time: with two, the first one's own echo would pass for the other device's catalog. A send without answer blocks 60 s at most.
+let sendingSince=0;
 function pushCatalog(){
   if(!catalogRead) return;
-  if(waiting.has('catalog')){ schedulePush(); return; }
+  if(waiting.has('catalog')||Math.abs(Date.now()-sendingSince)<60000){ schedulePush(); return; }
+  const since=sendingSince=Date.now();
   const doc={items:JSON.parse(JSON.stringify(S.catalog)), updatedAt:Math.max(Date.now(),lastReadTs+1), updatedBy:DEVICE_ID, priceLog:1};
   const read=lastRead, id=sending=writeId(doc);
   firebase.firestore().runTransaction(async t=>{
@@ -1331,8 +1335,9 @@ function pushCatalog(){
     if(d && writeId(d)!==read) return false;
     t.set(syncCatRef,doc);
     return true;
-  }).then(sent=>{ if(sent && (lastRead===read||lastRead===id)){ lastRead=id; lastReadTs=doc.updatedAt; setSyncBase(doc.items); store(); } },
-    e=>{ console.warn('[sync] push',e); schedulePush(RETRY_MS); });
+  }).then(sent=>{ if(sent && (lastRead===read||lastRead===id)){ lastRead=id; lastReadTs=doc.updatedAt; setSyncBase(doc.items,id); store(); } },
+    e=>{ console.warn('[sync] push',e); schedulePush(RETRY_MS); })
+   .finally(()=>{ if(sendingSince===since) sendingSince=0; });
 }
 
 // from save(): push only when catalog actually changed (skip list-only saves), debounced
