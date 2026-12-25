@@ -341,7 +341,7 @@
 </div>
 
 <script>
-const APP_VERSION='2026-12-25 02:05';   // build stamp — bump on each deploy so phone can confirm it loaded latest
+const APP_VERSION='2026-12-25 02:28';   // build stamp — bump on each deploy so phone can confirm it loaded latest
 const SEED=[
 {n:'carottes',p:1.49,note:'sachet'},
 {n:'oranges table',p:2.79,note:''},
@@ -1281,6 +1281,7 @@ function applyRemoteCatalog(snap){
   if(!d||!Array.isArray(d.items)){ pushCatalog(); return; }   // remote empty → seed from this device
   const ts=d.updatedAt||0, id=writeId(d);
   if(id===lastRead) return;
+  if(d.priceLog && d.updatedBy===DEVICE_ID && ts<lastReadTs) return;   // an earlier send of ours, announced late: not the other device's
   lastRead=id; lastReadTs=ts;
   if(id===sending){ setSyncBase(d.items,id); store(); return; }    // our own
   applyingRemote=true;

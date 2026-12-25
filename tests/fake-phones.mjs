@@ -55,7 +55,7 @@ export async function startWorld() {
   async function phone({ old = false, offline = false, tabOf = null, sdk = true } = {}) {
     const context = tabOf ? tabOf.page.browserContext() : await browser.createBrowserContext();
     const page = await context.newPage();
-    const self = { page, online: !offline, errors: [], requests: [], lag: { up: 0, ack: 0 } };   // lag: ms a sent catalogue takes to the store, and its answer back
+    const self = { page, online: !offline, errors: [], requests: [], lag: { up: 0, ack: 0, news: 0 } };   // lag: ms a sent catalogue takes to the store, its answer back, and what the store announces
     page.on('pageerror', e => self.errors.push(e.message));
     page.on('request', r => self.requests.push(r.url()));
     page.on('dialog', d => d.accept(self.answer));
@@ -82,7 +82,7 @@ export async function startWorld() {
       };
       const listeners = [], queue = [];
       const send = (id, data, merge) => window.__write(id, data, merge).then(ok => { if (!ok) throw new Error('permission-denied'); });
-      window.__emit = async id => { const d = await window.__read(id); for (const l of listeners) if (l.id === id && d) l.cb({ data: () => structuredClone(d), metadata: { fromCache: false } }); };
+      window.__emit = async (id, d) => { d ??= await window.__read(id); for (const l of listeners) if (l.id === id && d) l.cb({ data: () => structuredClone(d), metadata: { fromCache: false } }); };
       window.__goOnline = async () => {
         for (const w of queue.splice(0)) send(...w.args).then(w.ok, w.ko);
         for (const l of listeners) { const d = await window.__read(l.id); l.cb({ data: () => d ?? undefined, metadata: { fromCache: false } }); }
@@ -109,7 +109,12 @@ export async function startWorld() {
       firestore.FieldValue = { arrayUnion: (...x) => ({ __arrayUnion: x }) };
       window.firebase = { initializeApp() {}, auth: () => ({ signInAnonymously: async () => {} }), firestore };
     }, sdk);
-    self.emit = id => { if (self.online) page.evaluate(id => window.__emit && window.__emit(id), id).catch(() => {}); };
+    self.emit = async id => {
+      if (!self.online) return;
+      const asSent = self.lag.news ? structuredClone(docs.get(id)) : undefined;             // late, but in order and as it was then
+      if (asSent) await self.settle(self.lag.news);
+      page.evaluate((id, d) => window.__emit && window.__emit(id, d), id, asSent).catch(() => {});
+    };
     phones.add(self);
 
     Object.assign(self, {

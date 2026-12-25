@@ -250,6 +250,12 @@ describe('sync between two devices (fake Firestore)', () => {
     await a.create('Kefri', '3'); await a.settle(1500); await a.rename('Kefri', 'Kéfir'); await a.settle(9000);
     for (const p of [a, b]) assert.deepEqual([await p.price('Kéfir'), await p.price('Kefri')], [3, undefined]);
   });
+  test('the store announces this device\'s own sends late: an article created meanwhile stays', async () => {
+    const [a, b] = await pair(); a.lag = { up: 0, ack: 0, news: 2500 };
+    await a.create('Tofu', '2'); await a.settle(1500); await a.create('Kéfir', '3'); await a.settle(4500);
+    await a.create('Miso', '4'); await a.settle(4500);
+    for (const p of [a, b]) assert.deepEqual([await p.price('Tofu'), await p.price('Kéfir'), await p.price('Miso')], [2, 3, 4]);
+  });
   test('renamed offline, then a new article under the freed name: two articles, two prices', async () => {
     const [a, b] = await pair();
     a.goOffline(); await a.reload();
