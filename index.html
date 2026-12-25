@@ -341,7 +341,7 @@
 </div>
 
 <script>
-const APP_VERSION='2026-12-25 02:28';   // build stamp — bump on each deploy so phone can confirm it loaded latest
+const APP_VERSION='2026-12-25 02:51';   // build stamp — bump on each deploy so phone can confirm it loaded latest
 const SEED=[
 {n:'carottes',p:1.49,note:'sachet'},
 {n:'oranges table',p:2.79,note:''},
@@ -1245,11 +1245,12 @@ async function initSync(){
 const waiting=new Map();
 const isTyping=()=>{const a=document.activeElement; return !!a&&a.matches('.inlineprice input,input.q,.cfg-name,.cfg-price,.pricemini input');};
 function leaveField(){ if(isTyping()) document.activeElement.blur(); }   // some phones keep the focus when a button is tapped
-function whenNotTyping(id,apply){ if(isTyping()) waiting.set(id,apply); else apply(); }
-document.addEventListener('focusout',()=>setTimeout(()=>{
+function whenNotTyping(id,apply){ if(isTyping()) waiting.set(id,apply); else { waiting.delete(id); apply(); } }   // a newer one replaces it
+// blur, not focusout: on the list the field is removed as it is left, and its focusout never gets here
+document.addEventListener('blur',()=>setTimeout(()=>{
   if(isTyping()) return;
   const all=[...waiting.values()]; waiting.clear(); all.forEach(apply=>apply());
-},0));
+},0),true);
 
 const nothingFromServer=snap=>!snap.data()&&!!(snap.metadata&&snap.metadata.fromCache);   // offline ≠ remote empty
 

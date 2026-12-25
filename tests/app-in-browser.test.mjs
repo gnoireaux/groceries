@@ -212,6 +212,19 @@ describe('sync between two devices (fake Firestore)', () => {
     await b.page.keyboard.type('99'); await b.page.keyboard.press('Enter'); await b.afterPush();
     for (const p of [a, b]) assert.deepEqual([await p.price('lait'), await p.price('riz')], [1.99, 9]);
   });
+  test('an article received while a quantity is being typed shows once it is entered, and is never put back over newer data', async () => {
+    const [a, b] = await pair(), has = async p => (await p.state()).catalog.map(c => c.n).filter(n => ['Tofu', 'Miel', 'Seitan'].includes(n)).sort().join();
+    await a.chip('riz'); await a.chip('lait'); await a.afterPush();
+    await a.tapIn('riz', '.stepper .q'); await a.typeOver('2');
+    await b.create('Tofu', '2'); await b.afterPush();
+    await a.page.keyboard.press('Enter'); await a.settle();
+    assert.equal(await has(a), 'Tofu');
+    await b.create('Miel', '3'); await b.afterPush();
+    await a.tapIn('lait', '.stepper button:last-child'); await a.settle();
+    assert.equal(await has(a), 'Miel,Tofu');
+    await a.create('Seitan', '4'); await a.afterPush();
+    for (const p of [a, b]) assert.equal(await has(p), 'Miel,Seitan,Tofu');
+  });
   test('config page left open: a price typed after data came in is saved', async () => {
     const [a, b] = await pair();
     await b.page.click('#openCfg');
